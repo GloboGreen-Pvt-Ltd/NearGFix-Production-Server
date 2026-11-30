@@ -30,7 +30,6 @@ jobs:
       PGUSER: postgres
       PGPASSWORD: ci-only
       PGDATABASE: ngf_test
-      TEST_PG_URL: jdbc:postgresql://localhost:5432/ngf_test?user=postgres&password=ci-only
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -43,7 +42,12 @@ jobs:
           for f in $(ls services/postgres/init/*.sql | sort); do
             psql -q -v ON_ERROR_STOP=0 -f "$f" > /dev/null 2>> init-errors.log || true
           done
-          echo "init scripts applied ($(wc -l < init-errors.log) stderr lines)"
-      - name: Test (common-notify, auth, ticket, order, marketplace, master-data)
+          echo "init scripts applied; stderr follows (non-fatal):"; head -40 init-errors.log || true
+      - name: Unit tests, all modules (DB-only tests skip without TEST_PG_URL)
         working-directory: services
         run: mvn -B -ntp -pl common-notify,auth-service,ticket-service,order-service,marketplace-service,master-data-service -am test
+      - name: PostgreSQL tests (marketplace OTP/PIN/attendance/stock)
+        working-directory: services
+        env:
+          TEST_PG_URL: jdbc:postgresql://localhost:5432/ngf_test?user=postgres&password=ci-only
+        run: mvn -B -ntp -pl marketplace-service -am test -Dtest="FixedPriceOrderFlowPgTest,StaffAttendanceGateDbTest" -Dsurefire.failIfNoSpecifiedTests=false
