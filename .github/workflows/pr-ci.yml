@@ -39,7 +39,7 @@ jobs:
           cache: maven
       - name: Build test schema from services/postgres/init
         run: |
-          for f in $(ls services/postgres/init/*.sql | sort); do
+          for f in $(ls services/postgres/init/*.sql | sort -V); do
             psql -q -v ON_ERROR_STOP=0 -f "$f" > /dev/null 2>> init-errors.log || true
           done
           echo "init scripts applied; stderr follows (non-fatal):"; head -40 init-errors.log || true
