@@ -58,6 +58,17 @@ public class MarketplaceOrder {
     // Shop Pickup PIN (home delivery): regenerated on assign, cleared after pickup.
     @Column(name = "pickup_pin", length = 6) private String pickupPin;
     @Column(name = "pickup_pin_expires_at") private Instant pickupPinExpiresAt;
+    // Visit-shop handover OTP attempt limit (migration 132).
+    @Builder.Default
+    @Column(name = "handover_otp_failed_attempts", nullable = false) private int handoverOtpFailedAttempts = 0;
+    @Column(name = "handover_otp_locked_until") private Instant handoverOtpLockedUntil;
+    // Employee pickup PIN / delivery OTP attempt limits (migration 133).
+    @Builder.Default
+    @Column(name = "pickup_pin_failed_attempts", nullable = false) private int pickupPinFailedAttempts = 0;
+    @Column(name = "pickup_pin_locked_until") private Instant pickupPinLockedUntil;
+    @Builder.Default
+    @Column(name = "delivery_otp_failed_attempts", nullable = false) private int deliveryOtpFailedAttempts = 0;
+    @Column(name = "delivery_otp_locked_until") private Instant deliveryOtpLockedUntil;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;

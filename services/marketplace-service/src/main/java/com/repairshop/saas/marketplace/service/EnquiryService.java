@@ -138,7 +138,7 @@ public class EnquiryService {
         if (!SellRules.ACTIVE.equals(SellRules.normalizeStatus(p.getStatus()))) {
             throw new ConflictException("This listing is not available right now.");
         }
-        int stock = p.getQuantity() == null ? 1 : p.getQuantity();
+        int stock = p.getQuantity() == null ? 1 : SellRules.available(p);
         if (quantity > stock) throw new BadRequestException("Only " + stock + " available.");
 
         MarketplaceEnquiry e = enquiryRepo.saveAndFlush(MarketplaceEnquiry.builder()
@@ -324,9 +324,15 @@ public class EnquiryService {
         }
         MarketplaceProduct p = productRepo.findByIdForUpdate(e.getProductId())
                 .orElseThrow(() -> new ConflictException("The listing no longer exists."));
+        // Re-check under the listing lock: a concurrent confirm of this same
+        // enquiry may have committed while we waited (no double deduction).
+        String lockedStatus = enquiryRepo.lockStatus(e.getId());
+        if (lockedStatus != null && !ACCEPTED.equals(lockedStatus)) {
+            throw new ConflictException("Only an accepted enquiry can be confirmed (this one is " + lockedStatus.toLowerCase() + ").");
+        }
         String ps = SellRules.normalizeStatus(p.getStatus());
         if (SellRules.DELETED.equals(ps)) throw new ConflictException("The listing was removed.");
-        int stock = p.getQuantity() == null ? 0 : p.getQuantity();
+        int stock = SellRules.available(p);
         if (SellRules.SOLD.equals(ps) || stock <= 0) throw new ConflictException("This listing is sold out.");
         List<String> options = ProductMapper.parseFulfilment(p.getFulfilmentOptions());
         if (!options.contains(f)) {
@@ -335,9 +341,9 @@ public class EnquiryService {
         int want = e.getQuantity() == null ? 1 : e.getQuantity();
         if (want > stock) throw new ConflictException("Only " + stock + " left in stock.");
 
-        p.setQuantity(stock - want);
+        // One stock model (SellRules.available): only soldQuantity moves; quantity stays the listed total.
         p.setSoldQuantity((p.getSoldQuantity() == null ? 0 : p.getSoldQuantity()) + want);
-        boolean soldOut = p.getQuantity() == 0;
+        boolean soldOut = SellRules.available(p) == 0;
         if (soldOut) p.setStatus(SellRules.SOLD);
         productRepo.save(p);
 
@@ -450,6 +456,7 @@ public class EnquiryService {
                         .ramLabel(p.getRamLabel())
                         .conditionLabel(p.getConditionLabel())
                         .quantity(p.getQuantity())
+                        .availableQuantity(SellRules.available(p))
                         .fulfilmentOptions(ProductMapper.parseFulfilment(p.getFulfilmentOptions()))
                         .build())
                 .chatThreadId(thread != null ? thread.getId() : null)

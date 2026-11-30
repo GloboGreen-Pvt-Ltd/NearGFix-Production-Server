@@ -82,6 +82,7 @@ public class SellOrderController {
                     .sellOrderId(saved.getId()).questionId(a.getQuestionId())
                     .question(a.getQuestion()).answer(a.getAnswer()).build());
         }
+        validateConditions(body.getConditions());
         if (body.getConditions() != null) for (ConditionRow c : body.getConditions()) {
             conditionRepo.save(SellOrderCondition.builder()
                     .sellOrderId(saved.getId()).groupCode(c.getGroupCode()).groupName(c.getGroupName())
@@ -304,6 +305,16 @@ public class SellOrderController {
             "PRICE_CONFIRMED", "PAYMENT_PENDING", "PAID", "COMPLETED"
     );
 
+    /** Condition rows are stored with a NOT NULL group_code (max 100): reject bad rows as 400, not a DB 500. */
+    static void validateConditions(java.util.List<ConditionRow> rows) {
+        if (rows == null) return;
+        for (ConditionRow c : rows) {
+            if (c == null || c.getGroupCode() == null || c.getGroupCode().isBlank())
+                throw new IllegalArgumentException("Each condition needs a groupCode");
+            if (c.getGroupCode().length() > 100) throw new IllegalArgumentException("groupCode is too long");
+        }
+    }
+
     private static final java.util.Set<String> EDITABLE_STATUSES = java.util.Set.of(
             "PENDING", "AWAITING_QUOTATION", "DRAFT"
     );
@@ -357,6 +368,7 @@ public class SellOrderController {
                         .question(a.getQuestion()).answer(a.getAnswer()).build());
             }
         }
+        validateConditions(body.getConditions());
         if (body.getConditions() != null) {
             conditionRepo.deleteBySellOrderId(s.getId());
             for (ConditionRow c : body.getConditions()) {

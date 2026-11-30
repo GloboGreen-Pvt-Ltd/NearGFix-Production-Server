@@ -74,21 +74,33 @@ public final class SellRules {
     /**
      * ACTIVE/INACTIVE -> SOLD. A {@code quantitySold} below the remaining stock
      * sells part of it and keeps the status; otherwise the listing sells out.
+     * Only {@code soldQuantity} moves; {@code quantity} stays the listed total.
      *
-     * @return true when the listing is now SOLD (stock 0)
+     * @return true when the listing is now SOLD (available 0)
      */
     public static boolean applySale(MarketplaceProduct p, Integer quantitySold) {
-        int qty = p.getQuantity() == null ? 0 : p.getQuantity();
+        int avail = available(p);
         int sold = p.getSoldQuantity() == null ? 0 : p.getSoldQuantity();
-        if (quantitySold != null && quantitySold < qty) {
-            p.setQuantity(qty - quantitySold);
+        if (quantitySold != null && quantitySold > avail)
+            throw new com.repairshop.saas.marketplace.exception.BadRequestException("Only " + avail + " in stock — can't mark " + quantitySold + " sold");
+        if (quantitySold != null && quantitySold < avail) {
             p.setSoldQuantity(sold + quantitySold);
             return false;
         }
-        p.setSoldQuantity(sold + qty);
-        p.setQuantity(0);
+        p.setSoldQuantity(sold + avail);
         p.setStatus(SOLD);
         return true;
+    }
+
+    /**
+     * The one stock model shared by enquiries, manual sales and buy orders:
+     * {@code quantity} is the listed total, {@code soldQuantity} the units sold
+     * or held by open orders; available = quantity - soldQuantity, never negative.
+     */
+    public static int available(MarketplaceProduct p) {
+        int qty = p.getQuantity() == null ? 0 : p.getQuantity();
+        int sold = p.getSoldQuantity() == null ? 0 : p.getSoldQuantity();
+        return Math.max(0, qty - sold);
     }
 
     public static int imageCount(MarketplaceProduct p) {
@@ -101,7 +113,7 @@ public final class SellRules {
         List<String> problems = new ArrayList<>();
         if (p.getTitle() == null || p.getTitle().isBlank()) problems.add("title is required");
         if (p.getPrice() == null || p.getPrice().compareTo(BigDecimal.ZERO) <= 0) problems.add("price must be greater than 0");
-        if (p.getQuantity() == null || p.getQuantity() < 1) problems.add("quantity must be at least 1");
+        if (p.getQuantity() == null || available(p) < 1) problems.add("quantity must be at least 1");
         int images = imageCount(p);
         if ("DEVICE".equals(p.getListingType()) && (images < MIN_DEVICE_IMAGES || images > MAX_IMAGES)) {
             problems.add("a device listing needs " + MIN_DEVICE_IMAGES + " to " + MAX_IMAGES + " photos (has " + images + ")");

@@ -43,6 +43,8 @@ public class ProductResponse {
     private String itemCondition;
     private Integer quantity;
     private Integer soldQuantity;
+    /** quantity - soldQuantity (never negative): units a buyer can still get. */
+    private Integer availableQuantity;
     private Boolean negotiable;
     private List<String> fulfilmentOptions;
     private String videoUrl;

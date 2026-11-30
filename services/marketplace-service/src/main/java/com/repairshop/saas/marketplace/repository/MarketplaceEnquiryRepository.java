@@ -30,6 +30,10 @@ public interface MarketplaceEnquiryRepository extends JpaRepository<MarketplaceE
 
     long countByShopIdAndShopUnreadTrue(UUID shopId);
 
+    /** Row-locks the enquiry and returns its committed status (null if gone). */
+    @Query(value = "select status from marketplace_enquiries where id = :id for update", nativeQuery = true)
+    String lockStatus(@Param("id") UUID id);
+
     /** [status, kind, count] */
     @Query("select e.status, e.kind, count(e) from MarketplaceEnquiry e " +
            "where e.shopId = :shopId group by e.status, e.kind")
