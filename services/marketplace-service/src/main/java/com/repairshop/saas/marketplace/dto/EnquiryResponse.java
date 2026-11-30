@@ -64,6 +64,7 @@ public class EnquiryResponse {
         private String ramLabel;
         private String conditionLabel;
         private Integer quantity;
+        private Integer availableQuantity;
         private List<String> fulfilmentOptions;
     }
 

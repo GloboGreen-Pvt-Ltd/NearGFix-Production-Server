@@ -46,6 +46,7 @@ public final class ProductMapper {
                 .itemCondition(p.getItemCondition())
                 .quantity(p.getQuantity() != null ? p.getQuantity() : 1)
                 .soldQuantity(p.getSoldQuantity() != null ? p.getSoldQuantity() : 0)
+                .availableQuantity(SellRules.available(p))
                 .negotiable(Boolean.TRUE.equals(p.getNegotiable()))
                 .fulfilmentOptions(parseFulfilment(p.getFulfilmentOptions()))
                 .videoUrl(p.getVideoUrl())

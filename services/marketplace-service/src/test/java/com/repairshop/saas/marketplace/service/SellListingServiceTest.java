@@ -120,13 +120,15 @@ class SellListingServiceTest {
 
         ProductResponse partial = patch(p, "SOLD", 2);
         assertEquals("ACTIVE", partial.getStatus());
-        assertEquals(1, partial.getQuantity());
+        assertEquals(3, partial.getQuantity());
+        assertEquals(1, partial.getAvailableQuantity());
         assertEquals(2, partial.getSoldQuantity());
         verify(enquiryService, never()).cancelOpenForProduct(any(), any(), any());
 
         ProductResponse full = patch(p, "SOLD", null);
         assertEquals("SOLD", full.getStatus());
-        assertEquals(0, full.getQuantity());
+        assertEquals(3, full.getQuantity());
+        assertEquals(0, full.getAvailableQuantity());
         assertEquals(3, full.getSoldQuantity());
         verify(enquiryService).cancelOpenForProduct(eq(p.getId()), isNull(), anyString());
 

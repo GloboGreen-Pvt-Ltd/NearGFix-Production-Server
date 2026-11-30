@@ -80,6 +80,7 @@ class EnquiryServiceTest {
         when(productRepo.findById(any())).thenAnswer(inv -> Optional.ofNullable(products.get(inv.<UUID>getArgument(0))));
         when(productRepo.findByIdForUpdate(any())).thenAnswer(inv -> Optional.ofNullable(products.get(inv.<UUID>getArgument(0))));
         when(productRepo.save(any(MarketplaceProduct.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(enquiryRepo.lockStatus(any())).thenAnswer(inv -> Optional.ofNullable(enquiries.get(inv.<UUID>getArgument(0))).map(MarketplaceEnquiry::getStatus).orElse(null));
         when(threadRepo.findByCustomerUserIdAndShopId(any(), any())).thenReturn(Optional.empty());
         when(snapshots.loadCustomer(any())).thenReturn(new ChatSnapshotService.CustomerSnapshot("Ravi", "9876543210", null, null));
     }
@@ -140,7 +141,8 @@ class EnquiryServiceTest {
         e = service.shopConfirm(shopId, id, "pickup");
         assertEquals("CONFIRMED", e.getStatus());
         assertEquals("PICKUP", e.getFulfilment());
-        assertEquals(1, p.getQuantity());
+        assertEquals(2, p.getQuantity()); // listed total is unchanged
+        assertEquals(1, SellRules.available(p));
         assertEquals(1, p.getSoldQuantity());
         assertEquals("ACTIVE", p.getStatus());
         assertEquals(List.of("ENQUIRY", "OFFER", "COUNTER", "ACCEPT", "CONFIRM"),
@@ -159,7 +161,8 @@ class EnquiryServiceTest {
         EnquiryResponse confirmed = service.shopConfirm(shopId, a, "SHIPPING");
 
         assertEquals("CONFIRMED", confirmed.getStatus());
-        assertEquals(0, p.getQuantity());
+        assertEquals(1, p.getQuantity());
+        assertEquals(0, SellRules.available(p));
         assertEquals(1, p.getSoldQuantity());
         assertEquals("SOLD", p.getStatus());
         MarketplaceEnquiry other = enquiries.get(b);
@@ -236,5 +239,28 @@ class EnquiryServiceTest {
 
         p.setStatus("INACTIVE");
         assertThrows(ConflictException.class, () -> ask(buyerB, p, "ENQUIRY", null));
+    }
+
+    @Test
+    void secondConfirmIs409AndDoesNotDeductAgain() {
+        MarketplaceProduct p = product(3, "PICKUP");
+        UUID id = ask(buyerA, p, "PURCHASE_REQUEST", null).getId();
+        service.shopAccept(shopId, id);
+        service.shopConfirm(shopId, id, "PICKUP");
+        assertThrows(ConflictException.class, () -> service.shopConfirm(shopId, id, "PICKUP"));
+        assertEquals(1, p.getSoldQuantity());
+        assertEquals(2, SellRules.available(p));
+        assertEquals("ACTIVE", p.getStatus());
+    }
+
+    @Test
+    void confirmUsesQuantityMinusSoldAndNeverGoesNegative() {
+        MarketplaceProduct p = product(4, "PICKUP");
+        p.setSoldQuantity(4); // e.g. a row left inconsistent by the old model: nothing is available
+        UUID id = storeEnquiry(MarketplaceEnquiry.builder().productId(p.getId()).shopId(shopId).buyerUserId(buyerA)
+                .kind("PURCHASE_REQUEST").status("ACCEPTED").quantity(1).agreedAmount(p.getPrice()).build()).getId();
+        assertThrows(ConflictException.class, () -> service.shopConfirm(shopId, id, "PICKUP"));
+        assertEquals(4, p.getSoldQuantity());
+        assertEquals(0, SellRules.available(p));
     }
 }

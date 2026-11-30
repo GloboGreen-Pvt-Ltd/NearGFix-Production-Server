@@ -45,6 +45,7 @@ public class FixedPriceOrderService {
     private final ObjectMapper json;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
     private final ChatSnapshotService snapshots;
+    private final StaffAttendanceGate staffAttendance;
 
     // ---------- customer ----------
 
@@ -77,7 +78,7 @@ public class FixedPriceOrderService {
         if (clientPrice != null && new BigDecimal(clientPrice.toString()).compareTo(p.getPrice()) != 0) {
             throw conflict("Price changed to " + p.getPrice() + "; refresh and retry");
         }
-        int available = nz(p.getQuantity()) - nz(p.getSoldQuantity());
+        int available = SellRules.available(p);
         if (available < qty) throw conflict("Only " + Math.max(available, 0) + " in stock");
         p.setSoldQuantity(nz(p.getSoldQuantity()) + qty);
         // Stock is held, not sold: the listing reads SOLD only once an order is handed over.
@@ -132,7 +133,8 @@ public class FixedPriceOrderService {
         return m;
     }
 
-    @Transactional
+    // A wrong handover OTP must still persist its attempt count, so this exception does not roll back.
+    @Transactional(noRollbackFor = OtpRejectedException.class)
     public Map<String, Object> shopAction(UUID shopId, UUID actor, UUID id, String action, Map<String, Object> body) {
         MarketplaceOrder o = shopOwned(shopId, lock(id));
         String s = o.getStatus();
@@ -154,7 +156,11 @@ public class FixedPriceOrderService {
                 if (staff.equals(o.getAssignedStaffUserId()) && "ASSIGNED".equals(s)) return view(o, false);
                 require(o, "CONFIRMED", "ASSIGNED", "ACCEPTED", "DELIVERY_FAILED");
                 if (!isShopEmployee(staff, o.getShopId())) throw bad("Employee does not belong to this shop");
-                if (!staff.equals(o.getAssignedStaffUserId())) presenceAvailability.requireAssignable(o.getShopId(), staff); // no-op unless enforcement is enabled
+                if (!staff.equals(o.getAssignedStaffUserId())) {
+                    // New (re)assignment only: must be checked in now (owner-as-technician exempt), server-side.
+                    staffAttendance.requireCheckedIn(o.getShopId(), staff);
+                    presenceAvailability.requireAssignable(o.getShopId(), staff); // no-op unless enforcement is enabled
+                }
                 boolean re = o.getAssignedStaffUserId() != null;
                 o.setAssignedStaffUserId(staff);
                 newPickupPin(o); // a new PIN per (re)assignment: an old one never works
@@ -164,7 +170,8 @@ public class FixedPriceOrderService {
                 if ("COMPLETED".equals(s)) return view(o, false);
                 if (!VISIT.equals(o.getFulfilmentType())) throw conflict("Home-delivery orders are completed by the employee");
                 require(o, "CONFIRMED");
-                verifyPaymentAndOtp(o, body);
+                verifyHandoverOtp(o, body);
+                o.setHandoverOtp(null); // single use: consumed by this transition
                 markSoldIfFullyHandedOver(o);
                 return move(o, "COMPLETED", actor, "SHOP", "Paid & handed over in store", false);
             }
@@ -188,7 +195,8 @@ public class FixedPriceOrderService {
         return detail(staffOwned(staffUserId, shopId, load(id)), false);
     }
 
-    @Transactional
+    // A wrong pickup PIN / delivery OTP must still persist its attempt count, so this exception does not roll back.
+    @Transactional(noRollbackFor = OtpRejectedException.class)
     public Map<String, Object> staffAction(UUID staffUserId, UUID shopId, UUID id, String action, Map<String, Object> body) {
         MarketplaceOrder o = staffOwned(staffUserId, shopId, lock(id));
         String target = switch (action) {
@@ -222,6 +230,7 @@ public class FixedPriceOrderService {
             case "deliver" -> {
                 require(o, "OUT_FOR_DELIVERY");
                 verifyPaymentAndOtp(o, body);
+                o.setHandoverOtp(null); // single use: consumed by this transition
                 markSoldIfFullyHandedOver(o);
                 savePhotos(o, body, 1);
             }
@@ -237,32 +246,75 @@ public class FixedPriceOrderService {
     // ---------- helpers ----------
 
     private static final Set<String> PIN_STAGES = Set.of("ASSIGNED", "ACCEPTED");
-    private static final int PIN_MAX_TRIES = 5;
+    static final int PIN_MAX_TRIES = 5;
+    static final java.time.Duration PIN_LOCK = java.time.Duration.ofMinutes(15);
     private static final java.time.Duration PIN_TTL = java.time.Duration.ofHours(24);
-    // Wrong tries per order (a thrown error rolls the transaction back, so not in the row).
-    private final Map<UUID, int[]> pinTries = new java.util.concurrent.ConcurrentHashMap<>();
 
     private void newPickupPin(MarketplaceOrder o) {
         o.setPickupPin(String.format("%04d", RANDOM.nextInt(10_000)));
-        o.setPickupPinExpiresAt(Instant.now().plus(PIN_TTL));
-        pinTries.remove(o.getId());
+        o.setPickupPinExpiresAt(clock.instant().plus(PIN_TTL));
+        o.setPickupPinFailedAttempts(0); // a new PIN per (re)assignment starts a fresh attempt budget
+        o.setPickupPinLockedUntil(null);
     }
 
+    /**
+     * Employee pickup PIN: max {@value #PIN_MAX_TRIES} wrong tries then a 15-minute lock (429). Counted on the order
+     * row (held FOR UPDATE), so it survives restarts / multiple instances and concurrent guesses are serialized.
+     */
     private void verifyPickupPin(MarketplaceOrder o, String pin) {
-        if (o.getPickupPin() == null || o.getPickupPinExpiresAt() == null || o.getPickupPinExpiresAt().isBefore(Instant.now()))
+        Instant now = clock.instant();
+        Instant lockedUntil = o.getPickupPinLockedUntil();
+        if (lockedUntil != null && lockedUntil.isAfter(now)) throw locked("PIN", lockedUntil, now);
+        if (o.getPickupPin() == null || o.getPickupPinExpiresAt() == null || o.getPickupPinExpiresAt().isBefore(now))
             throw bad("Pickup PIN expired. Ask the shop to reassign the pickup.");
-        int[] t = pinTries.computeIfAbsent(o.getId(), k -> new int[1]);
-        synchronized (t) {
-            if (t[0] >= PIN_MAX_TRIES) throw bad("Too many wrong PINs. Ask the shop to reassign the pickup.");
-            if (pin == null || !java.security.MessageDigest.isEqual(pin.getBytes(), o.getPickupPin().getBytes())) {
-                t[0]++;
-                throw bad("Invalid pickup PIN (" + (PIN_MAX_TRIES - t[0]) + " tries left)");
-            }
+        if (lockedUntil != null) { o.setPickupPinLockedUntil(null); o.setPickupPinFailedAttempts(0); } // lock expired
+        if (pin != null && java.security.MessageDigest.isEqual(pin.getBytes(), o.getPickupPin().getBytes())) {
+            o.setPickupPinFailedAttempts(0);
+            return;
         }
-        pinTries.remove(o.getId());
+        int fails = o.getPickupPinFailedAttempts() + 1;
+        if (fails >= PIN_MAX_TRIES) {
+            o.setPickupPinFailedAttempts(0);
+            o.setPickupPinLockedUntil(now.plus(PIN_LOCK));
+            orders.saveAndFlush(o);
+            throw locked("PIN", o.getPickupPinLockedUntil(), now);
+        }
+        o.setPickupPinFailedAttempts(fails);
+        orders.saveAndFlush(o);
+        throw new OtpRejectedException(HttpStatus.BAD_REQUEST, "Invalid pickup PIN (" + (PIN_MAX_TRIES - fails) + " tries left)");
     }
 
+    static final int DELIVERY_OTP_MAX_TRIES = 5;
+    static final java.time.Duration DELIVERY_OTP_LOCK = java.time.Duration.ofMinutes(15);
+
+    /** Employee home delivery: amount + customer OTP; 5 wrong OTPs then a 15-minute lock (429). Amount errors are not counted. */
     private void verifyPaymentAndOtp(MarketplaceOrder o, Map<String, Object> body) {
+        Instant now = clock.instant();
+        Instant lockedUntil = o.getDeliveryOtpLockedUntil();
+        if (lockedUntil != null && lockedUntil.isAfter(now)) throw locked("OTP", lockedUntil, now);
+        requireAmount(o, body);
+        if (lockedUntil != null) { o.setDeliveryOtpLockedUntil(null); o.setDeliveryOtpFailedAttempts(0); } // lock expired
+        String otp = str(body.get("otp"));
+        if (o.getHandoverOtp() != null && otp != null
+                && java.security.MessageDigest.isEqual(otp.getBytes(), o.getHandoverOtp().getBytes())) {
+            o.setDeliveryOtpFailedAttempts(0);
+            o.setPaymentStatus("PAID");
+            o.setPaymentRef(str(body.get("paymentRef")));
+            return;
+        }
+        int fails = o.getDeliveryOtpFailedAttempts() + 1;
+        if (fails >= DELIVERY_OTP_MAX_TRIES) {
+            o.setDeliveryOtpFailedAttempts(0);
+            o.setDeliveryOtpLockedUntil(now.plus(DELIVERY_OTP_LOCK));
+            orders.saveAndFlush(o);
+            throw locked("OTP", o.getDeliveryOtpLockedUntil(), now);
+        }
+        o.setDeliveryOtpFailedAttempts(fails);
+        orders.saveAndFlush(o);
+        throw new OtpRejectedException(HttpStatus.BAD_REQUEST, "Invalid customer OTP");
+    }
+
+    private static void requireAmount(MarketplaceOrder o, Map<String, Object> body) {
         Object amt = body.get("amountCollected");
         BigDecimal collected;
         try { collected = amt == null ? null : new BigDecimal(amt.toString()); }
@@ -270,9 +322,56 @@ public class FixedPriceOrderService {
         if (collected == null || collected.compareTo(o.getTotalAmount()) != 0) {
             throw bad("amountCollected must equal the order total " + o.getTotalAmount());
         }
-        if (!Objects.equals(o.getHandoverOtp(), str(body.get("otp")))) throw bad("Invalid customer OTP");
-        o.setPaymentStatus("PAID");
-        o.setPaymentRef(str(body.get("paymentRef")));
+    }
+
+    static final int HANDOVER_OTP_MAX_TRIES = 5;
+    static final java.time.Duration HANDOVER_OTP_LOCK = java.time.Duration.ofMinutes(15);
+    private java.time.Clock clock = java.time.Clock.systemUTC();
+
+    public void setClock(java.time.Clock clock) { this.clock = clock; } // tests only
+
+    /** Wrong / locked handover OTP; does not roll back so the attempt count (on the row-locked order) persists. */
+    static class OtpRejectedException extends ResponseStatusException {
+        OtpRejectedException(HttpStatus status, String m) { super(status, m); }
+    }
+
+    /**
+     * Visit-shop handover: payment + customer OTP, max {@value #HANDOVER_OTP_MAX_TRIES} wrong tries then a 15-minute lock.
+     * The order row is held by SELECT ... FOR UPDATE, so concurrent guesses (any instance) are serialized.
+     */
+    private void verifyHandoverOtp(MarketplaceOrder o, Map<String, Object> body) {
+        Instant now = clock.instant();
+        Instant lockedUntil = o.getHandoverOtpLockedUntil();
+        if (lockedUntil != null && lockedUntil.isAfter(now)) throw otpLocked(lockedUntil, now);
+        requireAmount(o, body); // unchanged order of checks: amount first (not counted as an OTP attempt)
+        if (lockedUntil != null) { o.setHandoverOtpLockedUntil(null); o.setHandoverOtpFailedAttempts(0); } // lock expired
+        String otp = str(body.get("otp"));
+        if (o.getHandoverOtp() != null && otp != null
+                && java.security.MessageDigest.isEqual(otp.getBytes(), o.getHandoverOtp().getBytes())) {
+            o.setPaymentStatus("PAID");
+            o.setPaymentRef(str(body.get("paymentRef")));
+            o.setHandoverOtpFailedAttempts(0);
+            o.setHandoverOtpLockedUntil(null);
+            return;
+        }
+        int fails = o.getHandoverOtpFailedAttempts() + 1;
+        if (fails >= HANDOVER_OTP_MAX_TRIES) {
+            o.setHandoverOtpFailedAttempts(0);
+            o.setHandoverOtpLockedUntil(now.plus(HANDOVER_OTP_LOCK));
+            orders.saveAndFlush(o);
+            throw otpLocked(o.getHandoverOtpLockedUntil(), now);
+        }
+        o.setHandoverOtpFailedAttempts(fails);
+        orders.saveAndFlush(o);
+        throw new OtpRejectedException(HttpStatus.BAD_REQUEST, "Invalid customer OTP");
+    }
+
+    private static OtpRejectedException otpLocked(Instant until, Instant now) { return locked("OTP", until, now); }
+
+    private static OtpRejectedException locked(String what, Instant until, Instant now) {
+        long mins = Math.max(1, (java.time.Duration.between(now, until).getSeconds() + 59) / 60);
+        return new OtpRejectedException(HttpStatus.TOO_MANY_REQUESTS,
+                "Too many incorrect " + what + " attempts. Try again in " + mins + " minute" + (mins == 1 ? "" : "s") + ".");
     }
 
     @SuppressWarnings("unchecked")

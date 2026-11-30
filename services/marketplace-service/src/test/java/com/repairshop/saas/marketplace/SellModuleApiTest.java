@@ -144,9 +144,11 @@ class SellModuleApiTest {
         JsonNode confirmed = call(post("/shop/marketplace/enquiries/" + eid + "/confirm"), ownerA,
                 java.util.Map.of("fulfilment", "SHIPPING"), 200);
         assertEquals("CONFIRMED", confirmed.get("status").asText());
-        assertEquals(1, confirmed.get("product").get("quantity").asInt());
+        assertEquals(2, confirmed.get("product").get("quantity").asInt()); // listed total
+        assertEquals(1, confirmed.get("product").get("availableQuantity").asInt());
         JsonNode after = call(get("/shop/marketplace/products/" + id), ownerA, null, 200);
-        assertEquals(1, after.get("quantity").asInt());
+        assertEquals(2, after.get("quantity").asInt());
+        assertEquals(1, after.get("availableQuantity").asInt());
         assertEquals(1, after.get("soldQuantity").asInt());
 
         mvc.perform(get("/customer/marketplace/enquiries").header("Authorization", customer))
