@@ -81,6 +81,8 @@ public final class SellRules {
     public static boolean applySale(MarketplaceProduct p, Integer quantitySold) {
         int avail = available(p);
         int sold = p.getSoldQuantity() == null ? 0 : p.getSoldQuantity();
+        if (quantitySold != null && quantitySold > avail)
+            throw new com.repairshop.saas.marketplace.exception.BadRequestException("Only " + avail + " in stock — can't mark " + quantitySold + " sold");
         if (quantitySold != null && quantitySold < avail) {
             p.setSoldQuantity(sold + quantitySold);
             return false;

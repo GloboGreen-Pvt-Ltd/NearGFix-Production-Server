@@ -3,6 +3,7 @@ package com.repairshop.saas.masterdata.config;
 import com.repairshop.saas.masterdata.security.JwtAuthFilter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
+import org.springframework.http.HttpMethod;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -59,6 +60,12 @@ public class SecurityConfig {
                         .requestMatchers("/master/model-compatibility/*/image").authenticated()
                         // Every call is a paid Google Cloud Vision request.
                         .requestMatchers("/master/device-identify").authenticated()
+                        .requestMatchers("/master/device-identify/**").authenticated()
+                        // Catalogue writes are admin-only; reads stay public (the apps read without a token).
+                        .requestMatchers(HttpMethod.POST, "/master/**").hasAnyRole("SUPER_ADMIN", "ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/master/**").hasAnyRole("SUPER_ADMIN", "ADMIN")
+                        .requestMatchers(HttpMethod.PATCH, "/master/**").hasAnyRole("SUPER_ADMIN", "ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/master/**").hasAnyRole("SUPER_ADMIN", "ADMIN")
                         .anyRequest().permitAll())
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();
