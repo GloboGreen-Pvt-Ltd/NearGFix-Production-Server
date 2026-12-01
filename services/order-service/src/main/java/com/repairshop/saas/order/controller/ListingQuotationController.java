@@ -99,6 +99,8 @@ public class ListingQuotationController {
         boolean won = so != null && shopId.equals(so.getShopId()) && mine != null && "ACCEPTED".equalsIgnoreCase(mine.status());
         out.put("purchaseOrderId", won ? so.getId() : null);
         out.put("customer", won ? customerContact(so.getCustomerUserId()) : null);
+        // What the customer submitted (all photos, specs, condition answers) so the shop can quote properly.
+        out.put("device", so == null ? null : com.repairshop.saas.order.support.SellAnswers.device(jdbc, so));
         return ResponseEntity.ok(out);
     }
 

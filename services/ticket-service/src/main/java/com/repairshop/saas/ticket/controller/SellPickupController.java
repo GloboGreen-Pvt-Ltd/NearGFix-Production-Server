@@ -99,6 +99,12 @@ public class SellPickupController {
         if (s == null) return notMine();
         if (s.get("pickup_accepted_at") != null) return ResponseEntity.ok(row(reload(id)));
         if (!"PICKUP_ASSIGNED".equals(s.get("status"))) return refuse(HttpStatus.CONFLICT, "STALE_STATUS", "This pickup was updated by the shop.");
+        // Scheduled customer pickups open for acceptance 5 minutes before the slot (server time).
+        Instant from = acceptAllowedAt(s);
+        if (from != null && Instant.now().isBefore(from)) {
+            return refuse(HttpStatus.CONFLICT, "TOO_EARLY", "You can accept this pickup from "
+                    + from.atZone(IST).format(START_FMT) + " (5 minutes before the pickup time).");
+        }
         jdbc.update("UPDATE sell_orders SET pickup_accepted_at = now(), updated_at = now() WHERE id = ?", id);
         notifyShop(s, "SELL_PICKUP_ACCEPTED", "Pickup accepted", String.format("%s accepted the pickup for %s.", me.getName(), s.get("sell_number")));
         return ResponseEntity.ok(row(reload(id)));
@@ -605,6 +611,12 @@ public class SellPickupController {
     }
 
     /** 1 hour before the scheduled pickup time (IST); null when no time is scheduled. */
+    /** Scheduled pickup: acceptance opens 5 minutes before the slot start; unscheduled → any time. */
+    static Instant acceptAllowedAt(Map<String, Object> s) {
+        if (!(s.get("pickup_date") instanceof Date d) || !(s.get("pickup_slot_start") instanceof Time t)) return null;
+        return LocalDateTime.of(d.toLocalDate(), t.toLocalTime()).atZone(IST).minusMinutes(5).toInstant();
+    }
+
     private static Instant startAllowedAt(Map<String, Object> s) {
         if (!(s.get("pickup_date") instanceof Date d) || !(s.get("pickup_slot_start") instanceof Time t)) return null;
         return LocalDateTime.of(d.toLocalDate(), t.toLocalTime()).atZone(IST).minusHours(1).toInstant();
