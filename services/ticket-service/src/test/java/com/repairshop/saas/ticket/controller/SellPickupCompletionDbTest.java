@@ -68,7 +68,7 @@ class SellPickupCompletionDbTest {
         jdbc.update("INSERT INTO customer_orders (id, order_type, customer_user_id, order_number, status) VALUES (?, 'SELL', ?, ?, 'CONFIRMED')",
                 UUID.randomUUID(), customer, no);
         jdbc.update("INSERT INTO marketplace_listings (id, seller_type, seller_id, product_name, expected_price, status, sell_order_id) "
-                + "VALUES (?, 'CUSTOMER', ?, 'Phone', 10000, 'RESERVED', ?)", UUID.randomUUID(), customer, order);
+                + "VALUES (?, 'CUSTOMER', ?, 'Phone', 10000, 'AVAILABLE', ?)", UUID.randomUUID(), customer, order);
     }
 
     ResponseEntity<Map<String, Object>> collect() {

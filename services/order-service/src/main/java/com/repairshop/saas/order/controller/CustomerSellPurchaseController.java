@@ -127,61 +127,6 @@ public class CustomerSellPurchaseController {
         return ResponseEntity.ok(view(id));
     }
 
-    public record ScheduleRequest(String pickupDate, String slotStart, String slotEnd) {}
-
-    /**
-     * The customer picks (or moves) the pickup / shop-visit time after accepting a quote. Stored on the order
-     * (server-authoritative; the app's local copy is only a cache). Same rules as the shop's schedule:
-     * future (IST), within 60 days, inside the shop's working days / hours with a free slot, before the journey.
-     */
-    @PostMapping("/{id}/schedule")
-    @Transactional
-    public ResponseEntity<Map<String, Object>> schedule(HttpServletRequest req, @PathVariable UUID id, @RequestBody ScheduleRequest body) {
-        SellOrder s = lock(req, id);
-        String st = String.valueOf(s.getStatus()).toUpperCase();
-        if (!ShopPurchaseController.BEFORE_JOURNEY.contains(st)) throw new ConflictException("This order can't be scheduled any more");
-        java.time.LocalDate date;
-        java.time.LocalTime start;
-        java.time.LocalTime end;
-        try {
-            date = java.time.LocalDate.parse(Objects.requireNonNull(body.pickupDate(), "pickupDate"));
-            start = java.time.LocalTime.parse(Objects.requireNonNull(body.slotStart(), "slotStart"));
-            end = body.slotEnd() == null || body.slotEnd().isBlank() ? start.plusHours(1) : java.time.LocalTime.parse(body.slotEnd());
-        } catch (java.time.format.DateTimeParseException | NullPointerException e) {
-            throw new IllegalArgumentException("Pick a valid date and time");
-        }
-        java.time.ZoneId ist = java.time.ZoneId.of("Asia/Kolkata");
-        java.time.LocalDate today = java.time.LocalDate.now(ist);
-        if (date.isBefore(today) || (date.isEqual(today) && start.isBefore(java.time.LocalTime.now(ist).minusMinutes(5)))) {
-            throw new IllegalArgumentException("Pick a time in the future");
-        }
-        if (date.isAfter(today.plusDays(60))) throw new IllegalArgumentException("Pick a date within the next 60 days");
-        if (!end.isAfter(start)) throw new IllegalArgumentException("The slot must end after it starts");
-        // The accepted shop's working days / hours and slot capacity.
-        com.repairshop.saas.order.support.ShopSchedule.validate(jdbc, s.getShopId(), id, date, start, end);
-        if (date.equals(s.getPickupDate()) && start.equals(s.getPickupSlotStart()) && end.equals(s.getPickupSlotEnd())) {
-            return ResponseEntity.ok(view(id)); // same slot again (retry / double tap)
-        }
-        boolean moved = s.getPickupDate() != null;
-        jdbc.update("UPDATE sell_orders SET pickup_date = ?, pickup_slot_start = ?, pickup_slot_end = ?, "
-                        + "status = CASE WHEN status = 'SELL_CONFIRMED' THEN 'PICKUP_SCHEDULED' ELSE status END, updated_at = now() WHERE id = ?",
-                java.sql.Date.valueOf(date), java.sql.Time.valueOf(start), java.sql.Time.valueOf(end), id);
-        notifyShop(s, moved ? "SELL_SCHEDULE_CHANGED" : "SELL_SCHEDULED", moved ? "Schedule changed" : "Schedule set",
-                String.format("The customer %s %s for %s, %s–%s.", moved ? "moved" : "set", s.getSellNumber(), date, start, end));
-        return ResponseEntity.ok(view(id));
-    }
-
-    /** Bookable one-hour slots for a day (shop hours, closed days, capacity, past times) — the app shows only these. */
-    @GetMapping("/{id}/schedule/slots")
-    public ResponseEntity<List<Map<String, Object>>> scheduleSlots(HttpServletRequest req, @PathVariable UUID id, @RequestParam String date) {
-        SellOrder s = owned(req, id);
-        java.time.LocalDate d;
-        try { d = java.time.LocalDate.parse(date); } catch (java.time.format.DateTimeParseException e) { throw new IllegalArgumentException("Pick a valid date"); }
-        java.time.ZoneId ist = java.time.ZoneId.of("Asia/Kolkata");
-        return ResponseEntity.ok(com.repairshop.saas.order.support.ShopSchedule.slots(jdbc, s.getShopId(), id, d,
-                java.time.LocalDate.now(ist), java.time.LocalTime.now(ist)));
-    }
-
     @PostMapping("/{id}/payout/confirm")
     @Transactional
     public ResponseEntity<Map<String, Object>> confirmPayout(HttpServletRequest req, @PathVariable UUID id) {

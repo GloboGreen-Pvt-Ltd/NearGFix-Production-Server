@@ -142,22 +142,11 @@ public class ListingQuotationController {
         }
 
         String note = noteFor(fulfilment, rawNote);
-        // The shop's current quote (a superseded one is history, never edited).
         Optional<SellOrderQuotation> existing = quoteRepo.findBySellOrderId(so.getId()).stream()
-                .filter(q -> shopId.equals(q.getShopId()) && !"SUPERSEDED".equalsIgnoreCase(q.getStatus())).findFirst();
+                .filter(q -> shopId.equals(q.getShopId())).findFirst();
         boolean revised = existing.isPresent();
         SellOrderQuotation q;
-        if (revised && "REVISION_REQUESTED".equalsIgnoreCase(existing.get().getStatus())) {
-            // Answer to the customer's revision request: keep the old quote as history, send a new one.
-            SellOrderQuotation old = existing.get();
-            old.setStatus("SUPERSEDED");
-            old.setUpdatedAt(Instant.now());
-            quoteRepo.save(old);
-            q = SellOrderQuotation.builder()
-                    .sellOrderId(so.getId()).shopId(shopId)
-                    .shopName(old.getShopName()).shopPhone(old.getShopPhone()).shopCity(old.getShopCity())
-                    .quotationPrice(price).note(note).status("PROPOSED").build();
-        } else if (revised) {
+        if (revised) {
             q = existing.get();
             if (!"PROPOSED".equalsIgnoreCase(q.getStatus())) throw new ConflictException("This quote can't be changed any more");
             q.setQuotationPrice(price);
