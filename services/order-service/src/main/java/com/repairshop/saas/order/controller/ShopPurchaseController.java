@@ -290,7 +290,7 @@ public class ShopPurchaseController {
             });
             addToInventory(shopId, id);
             if (hasListings()) {
-                jdbc.update("UPDATE marketplace_listings SET status = 'SOLD', updated_at = now() WHERE sell_order_id = ? AND status = 'AVAILABLE'", id);
+                jdbc.update("UPDATE marketplace_listings SET status = 'SOLD', updated_at = now() WHERE sell_order_id = ? AND status IN ('AVAILABLE', 'RESERVED')", id);
             }
         } else if (paid) {
             addToInventory(shopId, id);
@@ -538,7 +538,7 @@ public class ShopPurchaseController {
             customerOrderRepo.save(co);
         });
         if (hasListings()) {
-            jdbc.update("UPDATE marketplace_listings SET status = 'SOLD', updated_at = now() WHERE sell_order_id = ? AND status = 'AVAILABLE'", id);
+            jdbc.update("UPDATE marketplace_listings SET status = 'SOLD', updated_at = now() WHERE sell_order_id = ? AND status IN ('AVAILABLE', 'RESERVED')", id);
         }
         addToInventory(shopId, id); // once per order (a pickup already got it on the verified handover)
         Map<String, Object> d = details(shopId, id);
@@ -562,6 +562,8 @@ public class ShopPurchaseController {
         if (reason == null || reason.length() < 5) throw new IllegalArgumentException("Give a reason for cancelling");
         Map<String, Object> w = workflow(id);
         boolean withShop = w.get("picked_up_at") != null || w.get("received_at") != null;
+        // Reservation released without re-publishing: the listing leaves the marketplace with the order.
+        if (hasListings()) jdbc.update("UPDATE marketplace_listings SET status = 'CANCELLED', updated_at = now() WHERE sell_order_id = ? AND status IN ('AVAILABLE', 'RESERVED')", id);
         jdbc.update("UPDATE sell_orders SET status = 'CANCELLED', cancel_reason = ?, cancelled_by = 'SHOP', updated_at = now() WHERE id = ?",
                 reason.substring(0, Math.min(reason.length(), 500)), id);
         customerOrderRepo.findByOrderNumber(s.getSellNumber()).ifPresent(co -> {

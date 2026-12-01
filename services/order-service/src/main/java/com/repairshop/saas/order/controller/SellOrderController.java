@@ -169,13 +169,69 @@ public class SellOrderController {
         Object tokenShop = req.getAttribute("shopId");
         if (tokenShop == null) throw new ForbiddenException("A shop session is required to quote");
         UUID shopId = UUID.fromString(tokenShop.toString());
-        if (!sellRepo.existsById(id)) throw new ResourceNotFoundException("Sell order not found");
+        jdbc.queryForList("SELECT id FROM sell_orders WHERE id = ? FOR UPDATE", id);
+        SellOrder order = sellRepo.findById(id).orElseThrow(() -> new ResourceNotFoundException("Sell order not found"));
+        String st = String.valueOf(order.getStatus()).toUpperCase();
+        if ("CANCELLED".equals(st) || order.getShopId() != null && !QUOTABLE.contains(st)) {
+            throw new com.repairshop.saas.order.exception.ConflictException("This sell request is no longer open for quotations");
+        }
         subscriptionLimits.requireUsageCapacity(null, shopId, SubscriptionFeature.SELL_ORDERS);
+        // A shop's new (or revised) quote supersedes its earlier open one; the old row stays as history.
+        quoteRepo.findBySellOrderId(id).stream()
+                .filter(x -> shopId.equals(x.getShopId()) && OPEN_QUOTE.contains(String.valueOf(x.getStatus()).toUpperCase()))
+                .forEach(x -> { x.setStatus("SUPERSEDED"); quoteRepo.save(x); });
         SellOrderQuotation q = quoteRepo.save(SellOrderQuotation.builder()
                 .sellOrderId(id).shopId(shopId)
                 .shopName(body.getShopName()).shopPhone(body.getShopPhone()).shopCity(body.getShopCity())
                 .quotationPrice(body.getQuotationPrice()).note(body.getNote()).status("PROPOSED").build());
         return ResponseEntity.ok(toQuoteResp(q));
+    }
+
+    public record QuoteActionRequest(String note) {}
+    private static final java.util.Set<String> OPEN_QUOTE = java.util.Set.of("PROPOSED", "REVISION_REQUESTED");
+    private static final java.util.Set<String> QUOTABLE = java.util.Set.of("AWAITING_QUOTATION", "PENDING", "QUOTED");
+
+    /** The customer declines one shop's quote (others stay open). */
+    @PostMapping("/{id}/quotations/{quoteId}/reject")
+    @Transactional
+    public ResponseEntity<SellOrderResponse> rejectQuote(HttpServletRequest req, @PathVariable UUID id, @PathVariable UUID quoteId,
+                                                         @RequestBody(required = false) QuoteActionRequest body) {
+        return quoteAction(req, id, quoteId, "REJECTED", body == null ? null : body.note(), "SELL_QUOTE_REJECTED", "Quote declined",
+                "The customer declined your quote for %s.");
+    }
+
+    /** The customer asks a shop to revise its quote; the shop's next quote supersedes this one. */
+    @PostMapping("/{id}/quotations/{quoteId}/request-revision")
+    @Transactional
+    public ResponseEntity<SellOrderResponse> requestRevision(HttpServletRequest req, @PathVariable UUID id, @PathVariable UUID quoteId,
+                                                             @RequestBody QuoteActionRequest body) {
+        String note = body == null || body.note() == null ? null : body.note().trim();
+        if (note == null || note.isEmpty()) throw new IllegalArgumentException("Tell the shop what price or change you'd like");
+        return quoteAction(req, id, quoteId, "REVISION_REQUESTED", note, "SELL_QUOTE_REVISION_REQUESTED", "Revision requested",
+                "The customer asked you to revise your quote for %s.");
+    }
+
+    private ResponseEntity<SellOrderResponse> quoteAction(HttpServletRequest req, UUID id, UUID quoteId, String to, String note,
+                                                          String key, String title, String bodyFmt) {
+        UUID userId = callerId(req);
+        jdbc.queryForList("SELECT id FROM sell_orders WHERE id = ? FOR UPDATE", id);
+        SellOrder s = sellRepo.findById(id).orElseThrow(() -> new ResourceNotFoundException("Sell order not found"));
+        if (!s.getCustomerUserId().equals(userId)) throw new ForbiddenException("Not your sell order");
+        SellOrderQuotation q = quoteRepo.findById(quoteId).filter(x -> x.getSellOrderId().equals(id))
+                .orElseThrow(() -> new ResourceNotFoundException("Quotation not found"));
+        String cur = String.valueOf(q.getStatus()).toUpperCase();
+        if (to.equals(cur)) return ResponseEntity.ok(toResponseWithQuotes(s)); // repeated tap
+        if (!OPEN_QUOTE.contains(cur) || s.getShopId() != null) throw new com.repairshop.saas.order.exception.ConflictException("This quote can't be changed now");
+        q.setStatus(to);
+        quoteRepo.save(q);
+        String msg = String.format(bodyFmt, s.getSellNumber()) + (note == null || note.isEmpty() ? "" : " “" + note.substring(0, Math.min(note.length(), 300)) + "”");
+        ShopNotification n = shopNotificationRepo.save(ShopNotification.builder()
+                .shopId(q.getShopId()).bookingNumber(s.getSellNumber()).statusKey(key).title(title).body(msg).type("sell").read(false).build());
+        Map<String, Object> data = sellPushData(s, key);
+        data.put("notificationId", String.valueOf(n.getId()));
+        data.put("quotationId", String.valueOf(q.getId()));
+        shopPush.pushToShop(q.getShopId(), title, msg, data);
+        return ResponseEntity.ok(toResponseWithQuotes(s));
     }
 
     @GetMapping("/{id}/quotations")
@@ -197,11 +253,22 @@ public class SellOrderController {
     @Transactional
     public ResponseEntity<SellOrderResponse> choose(HttpServletRequest req, @PathVariable UUID id, @RequestBody ChooseQuotationRequest body) {
         UUID userId = callerId(req);
+        // One acceptance per sell order, even for concurrent taps / two devices: serialize on the order row.
+        jdbc.queryForList("SELECT id FROM sell_orders WHERE id = ? FOR UPDATE", id);
         SellOrder s = sellRepo.findById(id).orElseThrow(() -> new ResourceNotFoundException("Sell order not found"));
         if (!s.getCustomerUserId().equals(userId)) throw new ForbiddenException("Not your sell order");
+        if ("CANCELLED".equalsIgnoreCase(String.valueOf(s.getStatus()))) throw new com.repairshop.saas.order.exception.ConflictException("This sell order is cancelled");
         List<SellOrderQuotation> quotes = quoteRepo.findBySellOrderId(id);
         SellOrderQuotation chosen = quotes.stream().filter(q -> q.getId().equals(body.getQuotationId())).findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException("Quotation not found"));
+        SellOrderQuotation accepted = quotes.stream().filter(q -> "ACCEPTED".equalsIgnoreCase(String.valueOf(q.getStatus()))).findFirst().orElse(null);
+        if (accepted != null) {
+            if (accepted.getId().equals(chosen.getId())) return ResponseEntity.ok(toResponseWithQuotes(s)); // repeated tap / retry
+            throw new com.repairshop.saas.order.exception.ConflictException("You've already accepted a quotation for this device");
+        }
+        if (!OPEN_QUOTE.contains(String.valueOf(chosen.getStatus()).toUpperCase())) {
+            throw new com.repairshop.saas.order.exception.ConflictException("This quotation is no longer available");
+        }
         for (SellOrderQuotation q : quotes) {
             q.setStatus(q.getId().equals(chosen.getId()) ? "ACCEPTED" : "REJECTED");
             quoteRepo.save(q);
@@ -216,6 +283,8 @@ public class SellOrderController {
             co.setTotalAmount(chosen.getQuotationPrice());
             customerOrderRepo.save(co);
         });
+        // Reserved for the accepted shop: off the public marketplace, competing quotes closed above.
+        listingStatus(id, "RESERVED", "AVAILABLE");
         notifyQuoteAccepted(s, chosen);
         return ResponseEntity.ok(toResponseWithQuotes(s));
     }
@@ -438,6 +507,8 @@ public class SellOrderController {
             co.setStatus("CANCELLED");
             customerOrderRepo.save(co);
         });
+        // Off the marketplace immediately (row kept for history), in every app.
+        listingStatus(id, "CANCELLED", "AVAILABLE", "RESERVED");
         // Not on the Partner allowlist (PartnerNotificationPolicy) — the cancel stays in the order's history.
         if (!wasCancelled && s.getShopId() != null
                 && com.repairshop.saas.common.notify.PartnerNotificationPolicy.allows("purchase", "SELL_CANCELLED_BY_CUSTOMER")) {
@@ -457,6 +528,15 @@ public class SellOrderController {
     static String customerStatus(String status, Object completedAt, Object payoutRecordedAt) {
         if (completedAt != null) return "COMPLETED";
         return "PICKED_UP".equalsIgnoreCase(String.valueOf(status)) && payoutRecordedAt != null ? "COMPLETED" : status;
+    }
+
+    /** Moves the sell order's linked marketplace listing(s) from one of `from` to `to` (no-op without the table). */
+    private void listingStatus(UUID sellOrderId, String to, String... from) {
+        if (!Boolean.TRUE.equals(jdbc.queryForObject("SELECT to_regclass('public.marketplace_listings') IS NOT NULL", Boolean.class))) return;
+        String in = java.util.Arrays.stream(from).map(x -> "?").collect(java.util.stream.Collectors.joining(","));
+        List<Object> args = new java.util.ArrayList<>(List.of(to, sellOrderId));
+        args.addAll(List.of((Object[]) from));
+        jdbc.update("UPDATE marketplace_listings SET status = ?, updated_at = now() WHERE sell_order_id = ? AND status IN (" + in + ")", args.toArray());
     }
 
     /** completed_at / payout_recorded_at per order, one query for a whole list. */
