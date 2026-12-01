@@ -1002,6 +1002,10 @@ public class AuthService {
                 .pickupDistanceKm(s.getPickupDistanceKm())
                 .pickupEnabled(Boolean.TRUE.equals(s.getPickupEnabled()))
                 .distanceKm(Math.round(distanceKm * 10) / 10.0)
+                .openingTime(s.getOpeningTime())
+                .closingTime(s.getClosingTime())
+                .workingDays(s.getWorkingDays())
+                .timezone(s.getTimezone())
                 .build();
     }
 
