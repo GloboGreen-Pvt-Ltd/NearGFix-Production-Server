@@ -103,6 +103,16 @@ class SellPickupCompletionDbTest {
     }
 
     @Test
+    void rejectedFinalPriceBlocksDoorstepPayment() {   // scenario I
+        order("REJECTED", null);
+        jdbc.update("UPDATE sell_orders SET payout_recorded_at = NULL, payout_amount = NULL WHERE id = ?", order);
+        ResponseEntity<Map<String, Object>> r = c.payment(req, order, new SellPickupController.PaymentRequest("UPI", "UTR123456", "https://x/proof.jpg"));
+        assertEquals(409, r.getStatusCode().value());
+        assertNull(row().get("payout_recorded_at"));
+        assertEquals(409, collect().getStatusCode().value());   // and no collection without payment
+    }
+
+    @Test
     void unapprovedPriceBlocksCollection() {
         order("SHOP_PENDING", new BigDecimal("10000"));
         assertEquals(409, collect().getStatusCode().value());
