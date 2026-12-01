@@ -41,7 +41,8 @@ public class TpinInterceptor implements HandlerInterceptor, WebMvcConfigurer {
             String[] kv = r.split("=", 2);
             String[] mp = kv[0].trim().split("\\s+", 2);
             if (kv.length == 2 && mp.length == 2 && mp[0].equalsIgnoreCase(req.getMethod()) && matcher.match(mp[1], path)) {
-                guard.consume(req, kv[1].trim(), null, sha256(req.getMethod().toUpperCase() + " " + req.getRequestURI()));
+                java.util.UUID id = guard.consume(req, kv[1].trim(), null, sha256(req.getMethod().toUpperCase() + " " + req.getRequestURI()));
+                if (id != null) req.setAttribute(TpinGuard.CONSUMED_ATTR, id);
                 break;
             }
         }

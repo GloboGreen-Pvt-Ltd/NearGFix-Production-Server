@@ -26,6 +26,22 @@ import java.util.UUID;
 public class TpinGuard {
 
     public static final String HEADER = "X-TPIN-Authorization";
+    /** Request attribute set once this request's TPIN authorization was consumed (by TpinInterceptor or requireConsumed). */
+    public static final String CONSUMED_ATTR = "tpinAuthorizationId";
+
+    /**
+     * Requires a consumed TPIN for this request, whatever the global enforcement flag: the one the interceptor
+     * already consumed, else the header consumed here (same transaction as the caller's write), else 403.
+     */
+    public UUID requireConsumed(HttpServletRequest req, String actionType) {
+        Object done = req.getAttribute(CONSUMED_ATTR);
+        if (done instanceof UUID id) return id;
+        String auth = req.getHeader(HEADER);
+        if (auth == null || auth.isBlank()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "TPIN_REQUIRED");
+        UUID id = consume(req, actionType, null, TpinInterceptor.sha256(req.getMethod().toUpperCase() + " " + req.getRequestURI()));
+        req.setAttribute(CONSUMED_ATTR, id);
+        return id;
+    }
 
     private final JdbcTemplate jdbc;
     private final JwtService jwtService;
