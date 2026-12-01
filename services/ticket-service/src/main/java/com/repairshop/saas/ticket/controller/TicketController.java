@@ -43,6 +43,7 @@ public class TicketController {
     private final com.repairshop.saas.ticket.security.TpinGuard tpinGuard;
     private final com.repairshop.saas.ticket.service.ReServiceLinkService reServiceLinks;
     private final com.repairshop.saas.ticket.service.ServiceStatusReportService statusReport;
+    private final com.repairshop.saas.ticket.service.InvoiceService invoiceService;
 
     @GetMapping("/status-report")
     @Operation(summary = "Service Status: one current-status bucket per service record + visit summary (kind / booking-date filters)")
@@ -151,6 +152,20 @@ public class TicketController {
         UUID userId = userIdFrom(request);
         if (userId == null) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Missing user context");
         return ticketService.getForCustomer(userId, id);
+    }
+
+    @GetMapping("/customer/{id}/invoice")
+    @Operation(summary = "The shop's invoice for the customer's own ticket (Customer App → Booking Details); 404 until the shop generates it")
+    public org.springframework.http.ResponseEntity<com.repairshop.saas.ticket.dto.InvoiceResponse> invoiceForCustomer(
+            @PathVariable UUID id, HttpServletRequest request) {
+        requireRole(request, "CUSTOMER");
+        UUID userId = userIdFrom(request);
+        if (userId == null) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Missing user context");
+        // Ownership: 403/404 unless this ticket belongs to the calling customer. Read-only — never creates an invoice.
+        TicketResponse t = ticketService.getForCustomer(userId, id);
+        return invoiceService.findByTicket(id, t.getShopId())
+                .map(org.springframework.http.ResponseEntity::ok)
+                .orElseGet(() -> org.springframework.http.ResponseEntity.notFound().build());
     }
 
     @GetMapping("/{id}/events")

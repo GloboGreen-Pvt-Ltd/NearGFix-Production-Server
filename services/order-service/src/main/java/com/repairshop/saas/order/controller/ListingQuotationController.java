@@ -100,7 +100,10 @@ public class ListingQuotationController {
         out.put("purchaseOrderId", won ? so.getId() : null);
         out.put("customer", won ? customerContact(so.getCustomerUserId()) : null);
         // What the customer submitted (all photos, specs, condition answers) so the shop can quote properly.
-        out.put("device", so == null ? null : com.repairshop.saas.order.support.SellAnswers.device(jdbc, so));
+        // Before the first quote the listing isn't linked yet: read the customer's matching sell order
+        // (read-only — nothing is linked or created here).
+        SellOrder src = so != null ? so : findMatchingOrder(l);
+        out.put("device", src == null ? null : com.repairshop.saas.order.support.SellAnswers.device(jdbc, src));
         return ResponseEntity.ok(out);
     }
 
