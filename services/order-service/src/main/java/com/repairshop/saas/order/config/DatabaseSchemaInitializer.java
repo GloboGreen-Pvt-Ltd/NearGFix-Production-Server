@@ -26,14 +26,6 @@ public class DatabaseSchemaInitializer {
             addColumnIfMissing("repair_booking_services", "warranty", "VARCHAR(20)");
             // Customer Sell Leads quotes: listing → sell order link (migration 107).
             addColumnIfMissing("marketplace_listings", "sell_order_id", "UUID");
-            // At most one live (AVAILABLE / RESERVED) listing per sell order. Non-fatal: existing duplicates
-            // only log a warning (the reconciler below closes them) and the index is retried on next start.
-            try {
-                jdbc.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_listing_live_sell_order ON marketplace_listings (sell_order_id) "
-                        + "WHERE sell_order_id IS NOT NULL AND status IN ('AVAILABLE', 'RESERVED')");
-            } catch (Exception e) {
-                log.warn("Could not create ux_listing_live_sell_order: {}", e.getMessage());
-            }
             // ShopNotification maps it (migration 86).
             addColumnIfMissing("shop_notifications", "ticket_id", "UUID");
             // ShopNotification maps entity_ref; event_key backs PartnerNotifications'

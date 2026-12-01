@@ -166,7 +166,7 @@ public class SellPickupController {
                     jdbc.update("UPDATE customer_orders SET status = 'COMPLETED', total_amount = ? WHERE order_number = ?", s.get("final_price"), s.get("sell_number"));
                 }
                 if (tableExists("marketplace_listings")) {
-                    jdbc.update("UPDATE marketplace_listings SET status = 'SOLD', updated_at = now() WHERE sell_order_id = ? AND status IN ('AVAILABLE', 'RESERVED')", id);
+                    jdbc.update("UPDATE marketplace_listings SET status = 'SOLD', updated_at = now() WHERE sell_order_id = ? AND status = 'AVAILABLE'", id);
                 }
                 notifyCustomer(s, "SELL_COMPLETED", "Device sold", String.format("Your device sale %s is complete — %s received. Your receipt is ready.", number, rupees(s.get("final_price"))));
                 notifyShop(s, "SELL_PICKED_UP", "Device picked up", String.format("%s picked up the device for %s. Verify the handover when it reaches the shop.", me.getName(), number));
