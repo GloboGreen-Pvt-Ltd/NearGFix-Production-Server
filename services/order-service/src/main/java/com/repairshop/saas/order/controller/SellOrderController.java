@@ -443,6 +443,11 @@ public class SellOrderController {
         return ResponseEntity.ok(toResponseWithQuotes(s));
     }
 
+    /** Customer view: a collected pickup (paid, device collected) is COMPLETED; the shop handover is internal. */
+    static String customerStatus(String status) {
+        return "PICKED_UP".equalsIgnoreCase(String.valueOf(status)) ? "COMPLETED" : status;
+    }
+
     private SellOrderResponse toResponse(SellOrder s) {
         return SellOrderResponse.builder()
                 .id(s.getId()).sellNumber(s.getSellNumber()).shopId(s.getShopId()).addressId(s.getAddressId())
@@ -450,7 +455,7 @@ public class SellOrderController {
                 .ramOptionId(s.getRamOptionId()).storageOptionId(s.getStorageOptionId())
                 .color(s.getColor()).imei(s.getImei())
                 .workingCondition(s.getWorkingCondition()).warrantyCode(s.getWarrantyCode())
-                .status(s.getStatus()).finalPrice(s.getFinalPrice())
+                .status(customerStatus(s.getStatus())).finalPrice(s.getFinalPrice())
                 .pickupDate(s.getPickupDate()).pickupSlotStart(s.getPickupSlotStart()).pickupSlotEnd(s.getPickupSlotEnd())
                 .createdAt(s.getCreatedAt()).updatedAt(s.getUpdatedAt())
                 .build();

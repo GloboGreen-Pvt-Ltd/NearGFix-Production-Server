@@ -159,7 +159,7 @@ public class CustomerSellPurchaseController {
         String status = String.valueOf(w.get("status"));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", id);
-        out.put("status", status);
+        out.put("status", SellOrderController.customerStatus(status));
         out.put("finalPrice", w.get("final_price"));
         Map<String, Object> pickup = new LinkedHashMap<>();
         pickup.put("personName", w.get("pickup_person_name"));

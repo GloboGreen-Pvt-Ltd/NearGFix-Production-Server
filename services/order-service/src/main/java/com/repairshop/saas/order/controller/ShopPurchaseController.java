@@ -276,9 +276,17 @@ public class ShopPurchaseController {
             try { handover = objectMapper.writeValueAsString(rec); } catch (Exception e) { throw new IllegalStateException("Could not save the handover"); }
         }
         boolean paid = w.get("payout_recorded_at") != null;
+        // Pickup already completed for the customer at collection: the handover only moves custody and
+        // stock — the purchase completes here, with no new payment confirmation from the customer.
+        boolean customerDone = !"SHOP_VISIT".equals(d.get("fulfilment")) && w.get("completed_at") != null;
         jdbc.update("UPDATE sell_orders SET received_at = now(), handover_json = ?, status = ?, updated_at = now() WHERE id = ?",
-                handover, paid ? "PAYMENT_PENDING" : "DEVICE_RECEIVED", id);
-        if (paid) {
+                handover, customerDone ? "COMPLETED" : paid ? "PAYMENT_PENDING" : "DEVICE_RECEIVED", id);
+        if (customerDone) {
+            addToInventory(shopId, id);
+            if (hasListings()) {
+                jdbc.update("UPDATE marketplace_listings SET status = 'SOLD', updated_at = now() WHERE sell_order_id = ? AND status = 'AVAILABLE'", id);
+            }
+        } else if (paid) {
             addToInventory(shopId, id);
             notifyCustomer(s, "SELL_PAYOUT_SENT", "Confirm your payment",
                     String.format("%s received your %s. Confirm in the app that you got %s.", shopName(shopId), d.get("productName"), rupees((BigDecimal) w.get("payout_amount"))));
