@@ -8,6 +8,7 @@ import com.repairshop.saas.order.exception.ForbiddenException;
 import com.repairshop.saas.order.exception.ResourceNotFoundException;
 import com.repairshop.saas.order.repository.CustomerOrderRepository;
 import com.repairshop.saas.order.repository.SellOrderRepository;
+import com.repairshop.saas.order.support.ShopSchedule;
 import com.repairshop.saas.common.notify.PartnerNotifications;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -150,6 +151,96 @@ public class CustomerSellPurchaseController {
         notifyShop(s, "SELL_PAYOUT_DISPUTED", "Payment not received",
                 String.format("The customer hasn't received the payment for %s: %s", s.getSellNumber(), note));
         return ResponseEntity.ok(view(id));
+    }
+
+    public record ScheduleBody(String pickupDate, String slotStart, String slotEnd, String fulfilment, String addressId) {}
+
+    private static final java.time.ZoneId IST = java.time.ZoneId.of("Asia/Kolkata");
+
+    /** Bookable one-hour slots for a day (shop hours, closed days, capacity, server time) — the app offers only these. */
+    @GetMapping("/{id}/schedule/slots")
+    public ResponseEntity<List<Map<String, Object>>> scheduleSlots(HttpServletRequest req, @PathVariable UUID id, @RequestParam String date) {
+        SellOrder s = owned(req, id);
+        return ResponseEntity.ok(ShopSchedule.slots(jdbc, s.getShopId(), id, parseDate(date),
+                java.time.LocalDate.now(IST), java.time.LocalTime.now(IST)));
+    }
+
+    /**
+     * The customer's pickup / shop-visit time after acceptance; the method is the accepted quote's. Today's ongoing
+     * slot is stored from "now" (rounded up to 5 min), so the shop's Assign Pickup / Shop Visit, the pickup person's
+     * 10-minute reminder and the 5-minute accept window all use the real appointment time.
+     */
+    @PostMapping("/{id}/schedule")
+    @Transactional
+    public ResponseEntity<Map<String, Object>> schedule(HttpServletRequest req, @PathVariable UUID id, @RequestBody ScheduleBody body) {
+        SellOrder s = lock(req, id);
+        if (s.getShopId() == null) throw new ConflictException("Accept a quote first");
+        if (!ShopPurchaseController.BEFORE_JOURNEY.contains(String.valueOf(s.getStatus()).toUpperCase(Locale.ROOT))) {
+            throw new ConflictException("This order can't be rescheduled any more");
+        }
+        if (body == null) throw new IllegalArgumentException("Pick a date and time");
+        java.time.LocalDate date = parseDate(body.pickupDate());
+        java.time.LocalTime start;
+        java.time.LocalTime end;
+        try {
+            start = java.time.LocalTime.parse(Objects.requireNonNull(body.slotStart()));
+            end = body.slotEnd() == null || body.slotEnd().isBlank() ? start.plusHours(1) : java.time.LocalTime.parse(body.slotEnd());
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("Pick a valid time slot");
+        }
+        java.time.LocalDate today = java.time.LocalDate.now(IST);
+        java.time.LocalTime now = java.time.LocalTime.now(IST);
+        if (date.isAfter(today.plusDays(60))) throw new IllegalArgumentException("Pick a date within the next 60 days");
+        if (ShopSchedule.timeReason(date, start, end, today, now) != null) throw new IllegalArgumentException("That time has passed — pick another slot");
+        ShopSchedule.validate(jdbc, s.getShopId(), id, date, start, end);
+        String method = acceptedFulfilment(s);
+        String want = body.fulfilment() == null ? "" : body.fulfilment().trim().toUpperCase(Locale.ROOT).replace("VISIT_SHOP", "SHOP_VISIT");
+        if (!want.isEmpty() && !want.equals(method)) {
+            throw new ConflictException("SHOP_VISIT".equals(method) ? "This shop buys at the shop — schedule a shop visit" : "This shop collects the device — schedule a pickup");
+        }
+        // Home Pickup needs the customer's own saved address (Change Address may switch to another one).
+        UUID addressId = s.getAddressId();
+        if ("PICKUP".equals(method) && body.addressId() != null && !body.addressId().isBlank()) {
+            UUID picked;
+            try { picked = UUID.fromString(body.addressId().trim()); } catch (IllegalArgumentException e) { throw new IllegalArgumentException("Pick a valid address"); }
+            Integer mine = jdbc.queryForObject("SELECT count(*) FROM customer_addresses WHERE id = ? AND customer_user_id = ?",
+                    Integer.class, picked, s.getCustomerUserId());
+            if (mine == null || mine == 0) throw new IllegalArgumentException("Pick one of your saved addresses");
+            addressId = picked;
+        }
+        if ("PICKUP".equals(method) && addressId == null) throw new IllegalArgumentException("Add a pickup address first");
+        java.time.LocalTime at = ShopSchedule.effectiveStart(date, start, today, now);
+        boolean moved = s.getPickupDate() != null;
+        jdbc.update("UPDATE sell_orders SET pickup_date = ?, pickup_slot_start = ?, pickup_slot_end = ?, address_id = ?, "
+                        + "status = CASE WHEN status = 'SELL_CONFIRMED' THEN 'PICKUP_SCHEDULED' ELSE status END, updated_at = now() WHERE id = ?",
+                java.sql.Date.valueOf(date), java.sql.Time.valueOf(at), java.sql.Time.valueOf(end), addressId, id);
+        boolean visit = "SHOP_VISIT".equals(method);
+        String when = java.time.LocalDateTime.of(date, at).format(java.time.format.DateTimeFormatter.ofPattern("EEE, d MMM, h:mm a", Locale.ENGLISH));
+        // Same approved group as the acceptance (Quote Accepted) — no new notification group.
+        notifyShop(s, "SELL_CONFIRMED", visit ? (moved ? "Shop visit moved" : "Shop visit time chosen") : (moved ? "Pickup rescheduled" : "Pickup time chosen"),
+                String.format("%s: the customer %s %s.", s.getSellNumber(), visit ? "will visit the shop on" : "chose pickup on", when));
+        Map<String, Object> out = view(id);
+        out.put("fulfilment", method);
+        out.put("pickupDate", date.toString());
+        out.put("pickupSlotStart", at.toString());
+        out.put("pickupSlotEnd", end.toString());
+        return ResponseEntity.ok(out);
+    }
+
+    /** The accepted quote's collection method, as the shop set it (same rule as the shop's purchase view). */
+    private String acceptedFulfilment(SellOrder s) {
+        List<String> notes = jdbc.queryForList("SELECT note FROM sell_order_quotations WHERE sell_order_id = ? AND shop_id = ? "
+                + "ORDER BY updated_at DESC NULLS LAST LIMIT 1", String.class, s.getId(), s.getShopId());
+        String note = notes.isEmpty() ? null : notes.get(0);
+        return note != null && note.toLowerCase(Locale.ROOT).contains("visit the shop") ? "SHOP_VISIT" : "PICKUP";
+    }
+
+    private static java.time.LocalDate parseDate(String v) {
+        try {
+            return java.time.LocalDate.parse(Objects.requireNonNull(v));
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("Pick a valid date");
+        }
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────
