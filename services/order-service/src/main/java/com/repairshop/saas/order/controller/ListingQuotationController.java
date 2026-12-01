@@ -99,6 +99,12 @@ public class ListingQuotationController {
         QuoteView mine = so == null ? null : quoteRepo.findBySellOrderId(so.getId()).stream()
                 .filter(q -> shopId.equals(q.getShopId())).findFirst().map(this::view).orElse(null);
         out.put("quotation", mine);
+        // The customer's revision request (their note), while this shop's quote waits for a new price.
+        if (mine != null && "REVISION_REQUESTED".equalsIgnoreCase(mine.status())) {
+            List<String> notes = jdbc.queryForList("SELECT body FROM shop_notifications WHERE shop_id = ? AND booking_id = ? AND title = ? "
+                    + "ORDER BY created_at DESC LIMIT 1", String.class, shopId, so.getId(), SellOrderController.REVISION_TITLE);
+            out.put("revisionNote", notes.isEmpty() ? null : notes.get(0));
+        }
         // The customer's contact goes only to the shop whose quote they accepted (Partner purchase workflow).
         boolean won = so != null && shopId.equals(so.getShopId()) && mine != null && "ACCEPTED".equalsIgnoreCase(mine.status());
         out.put("purchaseOrderId", won ? so.getId() : null);
@@ -155,7 +161,11 @@ public class ListingQuotationController {
         SellOrderQuotation q;
         if (revised) {
             q = existing.get();
-            if (!"PROPOSED".equalsIgnoreCase(q.getStatus())) throw new ConflictException("This quote can't be changed any more");
+            // Open quote, or one the customer asked to revise: the new price / method replaces it.
+            if (!SellOrderController.OPEN_QUOTE.contains(String.valueOf(q.getStatus()).toUpperCase())) {
+                throw new ConflictException("This quote can't be changed any more");
+            }
+            q.setStatus("PROPOSED");
             q.setQuotationPrice(price);
             q.setNote(note);
             q.setUpdatedAt(Instant.now());
