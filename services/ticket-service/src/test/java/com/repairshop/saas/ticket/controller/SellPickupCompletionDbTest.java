@@ -102,6 +102,27 @@ class SellPickupCompletionDbTest {
         assertNull(row().get("completed_at"));
     }
 
+    // Scenario 9: a scheduled pickup can be accepted only from 5 minutes before its slot (server time).
+    void assigned(java.time.LocalDateTime start) {
+        String no = "SL-" + order.toString().substring(0, 8);
+        jdbc.update("INSERT INTO sell_orders (id, customer_user_id, sell_number, shop_id, status, assigned_pickup_person_id, pickup_date, pickup_slot_start) "
+                + "VALUES (?, ?, ?, ?, 'PICKUP_ASSIGNED', ?, ?, ?)", order, customer, no, shop, techId,
+                java.sql.Date.valueOf(start.toLocalDate()), java.sql.Time.valueOf(start.toLocalTime().withSecond(0).withNano(0)));
+    }
+
+    @Test
+    void scheduledPickupAcceptOpensFiveMinutesBefore() {
+        java.time.LocalDateTime now = java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Kolkata"));
+        assigned(now.plusMinutes(30));
+        assertEquals(409, c.accept(req, order).getStatusCode().value());          // 30 min early → refused
+        assertNull(row().get("pickup_accepted_at"));
+        jdbc.update("UPDATE sell_orders SET pickup_slot_start = ? WHERE id = ?", java.sql.Time.valueOf(now.plusMinutes(3).toLocalTime().withSecond(0).withNano(0)), order);
+        jdbc.update("UPDATE sell_orders SET pickup_date = ? WHERE id = ?", java.sql.Date.valueOf(now.plusMinutes(3).toLocalDate()), order);
+        assertEquals(200, c.accept(req, order).getStatusCode().value());          // inside the 5-minute window
+        assertNotNull(row().get("pickup_accepted_at"));
+        assertEquals(200, c.accept(req, order).getStatusCode().value());          // repeat → idempotent
+    }
+
     @Test
     void rejectedFinalPriceBlocksDoorstepPayment() {   // scenario I
         order("REJECTED", null);
