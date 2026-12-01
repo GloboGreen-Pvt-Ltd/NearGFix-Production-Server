@@ -220,6 +220,60 @@ public class SellOrderController {
         return ResponseEntity.ok(toResponseWithQuotes(s));
     }
 
+    public record QuoteActionRequest(String note) {}
+    /** Quote states the customer can still act on (accept / revise / decline). */
+    static final java.util.Set<String> OPEN_QUOTE = java.util.Set.of("PROPOSED", "REVISION_REQUESTED");
+    /** Shop feed title of a revision request (the Partner lead view reads the customer's note from it). */
+    public static final String REVISION_TITLE = "Revision requested";
+
+    /** The customer declines one shop's quote (others stay open). */
+    @PostMapping("/{id}/quotations/{quoteId}/reject")
+    @Transactional
+    public ResponseEntity<SellOrderResponse> rejectQuote(HttpServletRequest req, @PathVariable UUID id, @PathVariable UUID quoteId,
+                                                         @RequestBody(required = false) QuoteActionRequest body) {
+        return quoteAction(req, id, quoteId, "REJECTED", body == null ? null : body.note());
+    }
+
+    /** The customer asks a shop to revise its quote; the shop's next quote replaces it (back to PROPOSED). */
+    @PostMapping("/{id}/quotations/{quoteId}/request-revision")
+    @Transactional
+    public ResponseEntity<SellOrderResponse> requestRevision(HttpServletRequest req, @PathVariable UUID id, @PathVariable UUID quoteId,
+                                                             @RequestBody QuoteActionRequest body) {
+        String note = body == null || body.note() == null ? null : body.note().trim();
+        if (note == null || note.isEmpty()) throw new IllegalArgumentException("Tell the shop what price or change you'd like");
+        return quoteAction(req, id, quoteId, "REVISION_REQUESTED", note);
+    }
+
+    private ResponseEntity<SellOrderResponse> quoteAction(HttpServletRequest req, UUID id, UUID quoteId, String to, String note) {
+        UUID userId = callerId(req);
+        jdbc.queryForList("SELECT id FROM sell_orders WHERE id = ? FOR UPDATE", id); // one decision at a time per order
+        SellOrder s = sellRepo.findById(id).orElseThrow(() -> new ResourceNotFoundException("Sell order not found"));
+        if (!s.getCustomerUserId().equals(userId)) throw new ForbiddenException("Not your sell order");
+        SellOrderQuotation q = quoteRepo.findById(quoteId).filter(x -> x.getSellOrderId().equals(id))
+                .orElseThrow(() -> new ResourceNotFoundException("Quotation not found"));
+        String cur = String.valueOf(q.getStatus()).toUpperCase();
+        if (to.equals(cur)) return ResponseEntity.ok(toResponseWithQuotes(s)); // repeated tap
+        if (!OPEN_QUOTE.contains(cur) || s.getShopId() != null) {
+            throw new com.repairshop.saas.order.exception.ConflictException("This quote can't be changed now");
+        }
+        q.setStatus(to);
+        q.setUpdatedAt(java.time.Instant.now());
+        quoteRepo.save(q);
+        if ("REVISION_REQUESTED".equals(to)) {
+            // Approved group 13 (Sell request) — no new notification group; the note goes to the shop.
+            String msg = "Sell request " + s.getSellNumber() + " - the customer asked you to revise your quote: \u201C"
+                    + note.substring(0, Math.min(note.length(), 300)) + "\u201D";
+            ShopNotification n = shopNotificationRepo.save(ShopNotification.builder()
+                    .shopId(q.getShopId()).bookingId(s.getId()).bookingNumber(s.getSellNumber()).statusKey("SELL_REQUESTED")
+                    .title(REVISION_TITLE).body(msg).type("sell").read(false).build());
+            Map<String, Object> data = sellPushData(s, "SELL_REQUESTED");
+            data.put("notificationId", String.valueOf(n.getId()));
+            data.put("quotationId", String.valueOf(q.getId()));
+            shopPush.pushToShop(q.getShopId(), REVISION_TITLE, msg, data);
+        }
+        return ResponseEntity.ok(toResponseWithQuotes(s));
+    }
+
     // ── Partner app notifications ───────────────────────────────────────────
 
     /** Feed row + push for every active shop except the seller's own. */
