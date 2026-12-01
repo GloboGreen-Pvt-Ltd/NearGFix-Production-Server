@@ -278,10 +278,16 @@ public class ShopPurchaseController {
         boolean paid = w.get("payout_recorded_at") != null;
         // Pickup already completed for the customer at collection: the handover only moves custody and
         // stock — the purchase completes here, with no new payment confirmation from the customer.
-        boolean customerDone = !"SHOP_VISIT".equals(d.get("fulfilment")) && w.get("completed_at") != null;
-        jdbc.update("UPDATE sell_orders SET received_at = now(), handover_json = ?, status = ?, updated_at = now() WHERE id = ?",
+        // Also older pickups collected before completed_at was set at collection (paid at the door, then picked up).
+        boolean customerDone = !"SHOP_VISIT".equals(d.get("fulfilment")) && paid && w.get("picked_up_at") != null;
+        jdbc.update("UPDATE sell_orders SET received_at = now(), handover_json = ?, status = ?, "
+                        + (customerDone ? "completed_at = COALESCE(completed_at, now()), payout_confirmed_at = COALESCE(payout_confirmed_at, now()), " : "")
+                        + "updated_at = now() WHERE id = ?",
                 handover, customerDone ? "COMPLETED" : paid ? "PAYMENT_PENDING" : "DEVICE_RECEIVED", id);
         if (customerDone) {
+            customerOrderRepo.findByOrderNumber(s.getSellNumber()).ifPresent(co -> {
+                if (!"COMPLETED".equals(co.getStatus())) { co.setStatus("COMPLETED"); co.setTotalAmount(s.getFinalPrice()); customerOrderRepo.save(co); }
+            });
             addToInventory(shopId, id);
             if (hasListings()) {
                 jdbc.update("UPDATE marketplace_listings SET status = 'SOLD', updated_at = now() WHERE sell_order_id = ? AND status = 'AVAILABLE'", id);

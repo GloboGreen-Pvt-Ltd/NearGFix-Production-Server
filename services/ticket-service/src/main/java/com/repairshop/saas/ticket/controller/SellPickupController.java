@@ -153,6 +153,10 @@ public class SellPickupController {
                 if (s.get("pickup_otp_verified_at") == null) return otpRequired();
                 if (s.get("pickup_inspected_at") == null) return refuse(HttpStatus.CONFLICT, "INSPECTION_REQUIRED", "Save the inspection first.");
                 if (s.get("payout_recorded_at") == null) return refuse(HttpStatus.CONFLICT, "PAYMENT_REQUIRED", "Record the payment to the customer first.");
+                if (!PRICE_SETTLED.contains(String.valueOf(s.get("revision_status")))) return refuse(HttpStatus.CONFLICT, "PRICE_NOT_APPROVED", "The final price isn't approved.");
+                if (!(s.get("payout_amount") instanceof java.math.BigDecimal paid) || !(s.get("final_price") instanceof java.math.BigDecimal fin) || paid.compareTo(fin) != 0) {
+                    return refuse(HttpStatus.CONFLICT, "PAYMENT_MISMATCH", "The recorded payment doesn't match the approved final price.");
+                }
                 // Collection completes the CUSTOMER's sale (OTP verified, inspected, price approved, paid, device
                 // collected). PICKED_UP stays the internal custody state until the shop confirms the handover;
                 // the handover never reopens the customer's order or asks for a new approval.

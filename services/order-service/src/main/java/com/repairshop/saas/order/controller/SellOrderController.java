@@ -129,8 +129,14 @@ public class SellOrderController {
     @GetMapping
     public ResponseEntity<List<SellOrderResponse>> list(HttpServletRequest req) {
         UUID userId = callerId(req);
-        return ResponseEntity.ok(sellRepo.findByCustomerUserIdOrderByCreatedAtDesc(userId).stream()
-                .map(this::toResponse).toList());
+        List<SellOrder> rows = sellRepo.findByCustomerUserIdOrderByCreatedAtDesc(userId);
+        Map<UUID, Map<String, Object>> info = doneInfo(rows.stream().map(SellOrder::getId).toList());
+        return ResponseEntity.ok(rows.stream().map(s -> {
+            SellOrderResponse r = toResponse(s);
+            Map<String, Object> d = info.getOrDefault(s.getId(), Map.of());
+            r.setStatus(customerStatus(s.getStatus(), d.get("completed_at"), d.get("payout_recorded_at")));
+            return r;
+        }).toList());
     }
 
     @GetMapping("/{id}")
@@ -443,9 +449,29 @@ public class SellOrderController {
         return ResponseEntity.ok(toResponseWithQuotes(s));
     }
 
-    /** Customer view: a collected pickup (paid, device collected) is COMPLETED; the shop handover is internal. */
-    static String customerStatus(String status) {
-        return "PICKED_UP".equalsIgnoreCase(String.valueOf(status)) ? "COMPLETED" : status;
+    /**
+     * Customer view: the sale is COMPLETED once completed_at is set, or for a collected pickup that was paid at the
+     * door (PICKED_UP + payout recorded — also older rows from before completed_at was set at collection).
+     * The shop handover after that is internal.
+     */
+    static String customerStatus(String status, Object completedAt, Object payoutRecordedAt) {
+        if (completedAt != null) return "COMPLETED";
+        return "PICKED_UP".equalsIgnoreCase(String.valueOf(status)) && payoutRecordedAt != null ? "COMPLETED" : status;
+    }
+
+    /** completed_at / payout_recorded_at per order, one query for a whole list. */
+    private Map<UUID, Map<String, Object>> doneInfo(java.util.Collection<UUID> ids) {
+        if (ids.isEmpty()) return Map.of();
+        String in = ids.stream().map(x -> "?").collect(java.util.stream.Collectors.joining(","));
+        Map<UUID, Map<String, Object>> out = new HashMap<>();
+        jdbc.queryForList("SELECT id, completed_at, payout_recorded_at FROM sell_orders WHERE id IN (" + in + ")", ids.toArray())
+                .forEach(r -> out.put((UUID) r.get("id"), r));
+        return out;
+    }
+
+    private String customerStatus(SellOrder s) {
+        Map<String, Object> d = doneInfo(List.of(s.getId())).getOrDefault(s.getId(), Map.of());
+        return customerStatus(s.getStatus(), d.get("completed_at"), d.get("payout_recorded_at"));
     }
 
     private SellOrderResponse toResponse(SellOrder s) {
@@ -455,7 +481,7 @@ public class SellOrderController {
                 .ramOptionId(s.getRamOptionId()).storageOptionId(s.getStorageOptionId())
                 .color(s.getColor()).imei(s.getImei())
                 .workingCondition(s.getWorkingCondition()).warrantyCode(s.getWarrantyCode())
-                .status(customerStatus(s.getStatus())).finalPrice(s.getFinalPrice())
+                .status(s.getStatus()).finalPrice(s.getFinalPrice())
                 .pickupDate(s.getPickupDate()).pickupSlotStart(s.getPickupSlotStart()).pickupSlotEnd(s.getPickupSlotEnd())
                 .createdAt(s.getCreatedAt()).updatedAt(s.getUpdatedAt())
                 .build();
@@ -463,6 +489,7 @@ public class SellOrderController {
 
     private SellOrderResponse toResponseWithQuotes(SellOrder s) {
         SellOrderResponse r = toResponse(s);
+        r.setStatus(customerStatus(s));
         r.setQuotations(quoteRepo.findBySellOrderId(s.getId()).stream().map(this::toQuoteResp).toList());
         return r;
     }
