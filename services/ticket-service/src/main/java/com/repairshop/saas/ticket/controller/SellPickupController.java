@@ -153,8 +153,22 @@ public class SellPickupController {
                 if (s.get("pickup_otp_verified_at") == null) return otpRequired();
                 if (s.get("pickup_inspected_at") == null) return refuse(HttpStatus.CONFLICT, "INSPECTION_REQUIRED", "Save the inspection first.");
                 if (s.get("payout_recorded_at") == null) return refuse(HttpStatus.CONFLICT, "PAYMENT_REQUIRED", "Record the payment to the customer first.");
-                jdbc.update("UPDATE sell_orders SET status = 'PICKED_UP', picked_up_at = now(), updated_at = now() WHERE id = ?", id);
-                notifyCustomer(s, "SELL_PICKED_UP", "Device picked up", String.format("%s collected your device and is taking it to the shop.", me.getName()));
+                if (!PRICE_SETTLED.contains(String.valueOf(s.get("revision_status")))) return refuse(HttpStatus.CONFLICT, "PRICE_NOT_APPROVED", "The final price isn't approved.");
+                if (!(s.get("payout_amount") instanceof java.math.BigDecimal paid) || !(s.get("final_price") instanceof java.math.BigDecimal fin) || paid.compareTo(fin) != 0) {
+                    return refuse(HttpStatus.CONFLICT, "PAYMENT_MISMATCH", "The recorded payment doesn't match the approved final price.");
+                }
+                // Collection completes the CUSTOMER's sale (OTP verified, inspected, price approved, paid, device
+                // collected). PICKED_UP stays the internal custody state until the shop confirms the handover;
+                // the handover never reopens the customer's order or asks for a new approval.
+                jdbc.update("UPDATE sell_orders SET status = 'PICKED_UP', picked_up_at = now(), completed_at = COALESCE(completed_at, now()), "
+                        + "payout_confirmed_at = COALESCE(payout_confirmed_at, now()), updated_at = now() WHERE id = ?", id);
+                if (tableExists("customer_orders")) {
+                    jdbc.update("UPDATE customer_orders SET status = 'COMPLETED', total_amount = ? WHERE order_number = ?", s.get("final_price"), s.get("sell_number"));
+                }
+                if (tableExists("marketplace_listings")) {
+                    jdbc.update("UPDATE marketplace_listings SET status = 'SOLD', updated_at = now() WHERE sell_order_id = ? AND status = 'AVAILABLE'", id);
+                }
+                notifyCustomer(s, "SELL_COMPLETED", "Device sold", String.format("Your device sale %s is complete — %s received. Your receipt is ready.", number, rupees(s.get("final_price"))));
                 notifyShop(s, "SELL_PICKED_UP", "Device picked up", String.format("%s picked up the device for %s. Verify the handover when it reaches the shop.", me.getName(), number));
             }
             case "RECEIVED_AT_SHOP" -> {
@@ -382,6 +396,10 @@ public class SellPickupController {
         notifyShop(s, "SELL_PICKUP_PAID", "Customer paid",
                 String.format("%s paid %s (%s) for %s.", me.getName(), rupees(amount), method, s.get("sell_number")));
         return ResponseEntity.ok(row(reload(id)));
+    }
+
+    private boolean tableExists(String table) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT to_regclass(?) IS NOT NULL", Boolean.class, "public." + table));
     }
 
     /** Doorstep steps need the journey on, the PIN verified, no payment yet and (when asked) the inspection saved. */
