@@ -69,10 +69,36 @@ public class FixedPriceOrderService {
         }
         String address = str(body.get("deliveryAddress"));
         if (HOME.equals(fulfilment) && address == null) throw bad("deliveryAddress required for home delivery");
+        // Visit Shop: the chosen visit day / slot is stored on the order (not only in the notification text).
+        java.time.LocalDate visitDate = null;
+        String visitSlot = VISIT.equals(fulfilment) ? str(body.get("visitSlot")) : null;
+        if (VISIT.equals(fulfilment) && str(body.get("visitDate")) != null) {
+            try { visitDate = java.time.LocalDate.parse(str(body.get("visitDate"))); } catch (java.time.format.DateTimeParseException e) { throw bad("visitDate must be YYYY-MM-DD"); }
+            java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
+            if (visitDate.isBefore(today) || visitDate.isAfter(today.plusDays(30))) throw bad("Pick a visit day within the next 30 days");
+        }
+        if (visitSlot != null && visitSlot.length() > 40) throw bad("visitSlot too long");
+        String group = str(body.get("checkoutGroup"));
+        if (group != null && group.length() > 64) throw bad("checkoutGroup too long");
 
         MarketplaceProduct p = products.findByIdForUpdate(productId).orElseThrow(() -> notFound("Product not found"));
         if (p.getShopId() == null || !"ACTIVE".equals(p.getStatus())) throw conflict("Product is not available");
+        // A shop never buys its own product (same rule as enquiries): seller user, or an owner of the seller shop.
+        Map<String, Object> sellerShop = shopRow(p.getShopId());
+        if (customerUserId.equals(p.getSellerUserId()) || customerUserId.toString().equals(String.valueOf(sellerShop.get("owner_user_id")))) {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "You can't buy your own product");
+        }
         if (HOME.equals(fulfilment) && !hasOption(p, "SHIPPING")) throw conflict("Home delivery is not available for this product; use VISIT_SHOP");
+        // Verified-location rule: home delivery only within 20 km of the shop (server-checked when the app sends
+        // the saved address's coordinates; older apps keep their own client-side check).
+        if (HOME.equals(fulfilment) && body.get("deliveryLat") != null && body.get("deliveryLng") != null) {
+            double lat = Double.parseDouble(body.get("deliveryLat").toString());
+            double lng = Double.parseDouble(body.get("deliveryLng").toString());
+            if (sellerShop.get("latitude") instanceof Number sLat && sellerShop.get("longitude") instanceof Number sLng
+                    && km(lat, lng, sLat.doubleValue(), sLng.doubleValue()) > MAX_DELIVERY_KM) {
+                throw conflict("Delivery is available only within " + (int) MAX_DELIVERY_KM + " km of the shop");
+            }
+        }
         // Server-side price: the client price is only checked, never trusted.
         Object clientPrice = body.get("expectedUnitPrice");
         if (clientPrice != null && new BigDecimal(clientPrice.toString()).compareTo(p.getPrice()) != 0) {
@@ -93,6 +119,10 @@ public class FixedPriceOrderService {
                 .deliveryAddress(address).customerPhone(str(body.get("customerPhone")))
                 .idempotencyKey(key).handoverOtp(otp()).stockReleased(false).build());
         log(o, "PLACED", customerUserId, "CUSTOMER", null);
+        if (visitDate != null || visitSlot != null || group != null) {
+            jdbc.update("UPDATE marketplace_orders SET visit_date = ?, visit_slot = ?, checkout_group = ? WHERE id = ?",
+                    visitDate == null ? null : java.sql.Date.valueOf(visitDate), visitSlot, group, o.getId());
+        }
         return view(o, true);
     }
 
@@ -423,6 +453,13 @@ public class FixedPriceOrderService {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", o.getId());
         m.put("orderNumber", o.getOrderNumber());
+        // Columns kept outside the entity (added at startup by MarketplaceSchemaInitializer).
+        // SELECT * never fails on a column that isn't there yet (a failed statement would abort the transaction).
+        jdbc.queryForList("SELECT * FROM marketplace_orders WHERE id = ?", o.getId()).stream().findFirst().map(FixedPriceOrderService::lower).ifPresent(r -> {
+            m.put("visitDate", r.get("visit_date") == null ? null : r.get("visit_date").toString());
+            m.put("visitSlot", r.get("visit_slot"));
+            m.put("checkoutGroup", r.get("checkout_group"));
+        });
         m.put("shopId", o.getShopId());
         m.put("productId", o.getProductId());
         m.put("productTitle", p.map(MarketplaceProduct::getTitle).orElse(null));
@@ -521,6 +558,27 @@ public class FixedPriceOrderService {
     }
 
     private String orderNumber() { return "NGF-BUY-" + (100000 + RANDOM.nextInt(900000)); }
+    static final double MAX_DELIVERY_KM = 20;
+
+    /** The shop row with lower-case keys, or empty when the shops table isn't in this database (checked first). */
+    private Map<String, Object> shopRow(UUID shopId) {
+        Integer t = jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE LOWER(table_name) = 'shops'", Integer.class);
+        if (shopId == null || t == null || t == 0) return Map.of();
+        return jdbc.queryForList("SELECT * FROM shops WHERE id = ?", shopId).stream().findFirst().map(FixedPriceOrderService::lower).orElse(Map.of());
+    }
+
+    private static Map<String, Object> lower(Map<String, Object> r) {
+        Map<String, Object> out = new HashMap<>();
+        r.forEach((k, v) -> out.put(k.toLowerCase(java.util.Locale.ROOT), v));
+        return out;
+    }
+    /** Great-circle distance in km. */
+    static double km(double lat1, double lng1, double lat2, double lng2) {
+        double dLat = Math.toRadians(lat2 - lat1), dLng = Math.toRadians(lng2 - lng1);
+        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
     private static String otp() { return String.format("%04d", RANDOM.nextInt(10000)); }
     private static int nz(Integer i) { return i == null ? 0 : i; }
     private static String str(Object o) { return o == null || o.toString().isBlank() ? null : o.toString().trim(); }

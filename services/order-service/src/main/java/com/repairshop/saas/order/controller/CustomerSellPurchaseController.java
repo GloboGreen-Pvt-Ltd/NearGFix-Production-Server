@@ -132,7 +132,7 @@ public class CustomerSellPurchaseController {
     /**
      * The customer picks (or moves) the pickup / shop-visit time after accepting a quote. Stored on the order
      * (server-authoritative; the app's local copy is only a cache). Same rules as the shop's schedule:
-     * future (IST), within 60 days, 08:00–21:00, before the pickup journey starts.
+     * future (IST), within 60 days, inside the shop's working days / hours with a free slot, before the journey.
      */
     @PostMapping("/{id}/schedule")
     @Transactional
@@ -157,9 +157,8 @@ public class CustomerSellPurchaseController {
         }
         if (date.isAfter(today.plusDays(60))) throw new IllegalArgumentException("Pick a date within the next 60 days");
         if (!end.isAfter(start)) throw new IllegalArgumentException("The slot must end after it starts");
-        if (start.isBefore(java.time.LocalTime.of(8, 0)) || end.isAfter(java.time.LocalTime.of(21, 0))) {
-            throw new IllegalArgumentException("Pick a slot between 8 AM and 9 PM");
-        }
+        // The accepted shop's working days / hours and slot capacity.
+        com.repairshop.saas.order.support.ShopSchedule.validate(jdbc, s.getShopId(), id, date, start, end);
         if (date.equals(s.getPickupDate()) && start.equals(s.getPickupSlotStart()) && end.equals(s.getPickupSlotEnd())) {
             return ResponseEntity.ok(view(id)); // same slot again (retry / double tap)
         }
@@ -170,6 +169,17 @@ public class CustomerSellPurchaseController {
         notifyShop(s, moved ? "SELL_SCHEDULE_CHANGED" : "SELL_SCHEDULED", moved ? "Schedule changed" : "Schedule set",
                 String.format("The customer %s %s for %s, %s–%s.", moved ? "moved" : "set", s.getSellNumber(), date, start, end));
         return ResponseEntity.ok(view(id));
+    }
+
+    /** Bookable one-hour slots for a day (shop hours, closed days, capacity, past times) — the app shows only these. */
+    @GetMapping("/{id}/schedule/slots")
+    public ResponseEntity<List<Map<String, Object>>> scheduleSlots(HttpServletRequest req, @PathVariable UUID id, @RequestParam String date) {
+        SellOrder s = owned(req, id);
+        java.time.LocalDate d;
+        try { d = java.time.LocalDate.parse(date); } catch (java.time.format.DateTimeParseException e) { throw new IllegalArgumentException("Pick a valid date"); }
+        java.time.ZoneId ist = java.time.ZoneId.of("Asia/Kolkata");
+        return ResponseEntity.ok(com.repairshop.saas.order.support.ShopSchedule.slots(jdbc, s.getShopId(), id, d,
+                java.time.LocalDate.now(ist), java.time.LocalTime.now(ist)));
     }
 
     @PostMapping("/{id}/payout/confirm")

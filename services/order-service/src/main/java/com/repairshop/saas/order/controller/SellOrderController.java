@@ -481,6 +481,12 @@ public class SellOrderController {
             catch (Exception ignored) {}
             customerOrderRepo.save(co);
         });
+        // Edited sell request → its live marketplace listing shows the same photo and condition (same transaction).
+        if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT to_regclass('public.marketplace_listings') IS NOT NULL", Boolean.class))) {
+            jdbc.update("UPDATE marketplace_listings SET product_image = COALESCE(?, product_image), description = COALESCE(?, description), "
+                    + "updated_at = now() WHERE sell_order_id = ? AND status IN ('AVAILABLE', 'RESERVED')",
+                    s.getFrontImageUrl(), s.getDeviceConditionSummary(), s.getId());
+        }
 
         return ResponseEntity.ok(toDetails(s));
     }
