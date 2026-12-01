@@ -92,19 +92,20 @@ public class ListingQuotationController {
         SellOrder so = l.sellOrderId == null ? null : sellRepo.findById(l.sellOrderId).orElse(null);
         out.put("orderStatus", so == null ? null : so.getStatus());
         out.put("sellNumber", so == null ? null : so.getSellNumber());
-        // The customer's device photos (front, back, side, camera, other) for the lead's photo carousel.
-        out.put("photos", so == null ? List.of() : java.util.stream.Stream.of(so.getFrontImageUrl(), so.getBackImageUrl(),
-                so.getSideImageUrl(), so.getCameraImageUrl(), so.getOtherImageUrl())
-                .filter(u -> u != null && !u.isBlank()).distinct().toList());
         QuoteView mine = so == null ? null : quoteRepo.findBySellOrderId(so.getId()).stream()
                 .filter(q -> shopId.equals(q.getShopId())).findFirst().map(this::view).orElse(null);
         out.put("quotation", mine);
+        // Device photos: every shop may see them while the request is open; once it is
+        // cancelled / closed / sold only a shop with a quote on it (or the buying shop) may.
+        boolean related = mine != null || (so != null && shopId.equals(so.getShopId()));
+        boolean visible = leadVisible(l.status, related);
+        out.put("photos", visible ? photosFor(so) : List.of());
         // The customer's contact goes only to the shop whose quote they accepted (Partner purchase workflow).
         boolean won = so != null && shopId.equals(so.getShopId()) && mine != null && "ACCEPTED".equalsIgnoreCase(mine.status());
         out.put("purchaseOrderId", won ? so.getId() : null);
         out.put("customer", won ? customerContact(so.getCustomerUserId()) : null);
         // What the customer submitted (all photos, specs, condition answers) so the shop can quote properly.
-        out.put("device", so == null ? null : com.repairshop.saas.order.support.SellAnswers.device(jdbc, so));
+        out.put("device", so == null || !visible ? null : com.repairshop.saas.order.support.SellAnswers.device(jdbc, so));
         return ResponseEntity.ok(out);
     }
 
@@ -189,6 +190,19 @@ public class ListingQuotationController {
     private record Listing(UUID id, String sellerType, UUID sellerId, UUID brandId, UUID modelId, String productName,
                            String productImage, String condition, String description, String status,
                            Instant createdAt, UUID sellOrderId) {}
+
+    /** Customer device photos (front, back, side, camera, other), blanks and duplicates removed; [] when not allowed. */
+    /** Lead device data (photos, specs, answers): any shop while the request is open; afterwards only a shop with a quote or the buying shop. */
+    static boolean leadVisible(String listingStatus, boolean relatedShop) {
+        return listingStatus == null || "AVAILABLE".equalsIgnoreCase(listingStatus) || relatedShop;
+    }
+
+    static List<String> photosFor(SellOrder so) {
+        if (so == null) return List.of();
+        return java.util.stream.Stream.of(so.getFrontImageUrl(), so.getBackImageUrl(), so.getSideImageUrl(),
+                        so.getCameraImageUrl(), so.getOtherImageUrl())
+                .filter(u -> u != null && !u.isBlank()).distinct().toList();
+    }
 
     private Listing listing(UUID id) {
         List<Map<String, Object>> rows = jdbc.queryForList(
