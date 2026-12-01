@@ -40,4 +40,10 @@ public class PickupShopView {
      */
     private Boolean pickupEnabled;
     private Double distanceKm;      // computed from caller lat/lng
+    // Shop opening hours (not the pickup window) for the customer app's
+    // "Timings" / open-now: e.g. "09:30 AM", "09:00 PM", "MON_SAT", "Asia/Kolkata".
+    private String openingTime;
+    private String closingTime;
+    private String workingDays;
+    private String timezone;
 }
