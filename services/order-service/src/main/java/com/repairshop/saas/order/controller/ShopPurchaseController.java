@@ -497,6 +497,10 @@ public class ShopPurchaseController {
     public ResponseEntity<Map<String, Object>> payout(HttpServletRequest req, @PathVariable UUID id, @RequestBody PayoutRequest body) {
         UUID shopId = sellerShop(req);
         SellOrder s = lockOwned(shopId, id);
+        // Retry after a network drop: the payout is already recorded once — never a second record.
+        if (Set.of("PAYMENT_PENDING", "PAID", "COMPLETED").contains(up(s.getStatus())) && workflow(id).get("payout_recorded_at") != null) {
+            return ResponseEntity.ok(details(shopId, id));
+        }
         if (!"PRICE_CONFIRMED".equals(up(s.getStatus()))) throw new ConflictException("Confirm the final price before recording the payment");
         String method = body == null || body.method() == null ? "" : body.method().trim().toUpperCase();
         if (!Set.of("UPI", "BANK", "CASH").contains(method)) throw new IllegalArgumentException("Choose UPI, bank transfer or cash");
