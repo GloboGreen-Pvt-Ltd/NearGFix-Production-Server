@@ -92,6 +92,10 @@ public class ListingQuotationController {
         SellOrder so = l.sellOrderId == null ? null : sellRepo.findById(l.sellOrderId).orElse(null);
         out.put("orderStatus", so == null ? null : so.getStatus());
         out.put("sellNumber", so == null ? null : so.getSellNumber());
+        // The customer's device photos (front, back, side, camera, other) for the lead's photo carousel.
+        out.put("photos", so == null ? List.of() : java.util.stream.Stream.of(so.getFrontImageUrl(), so.getBackImageUrl(),
+                so.getSideImageUrl(), so.getCameraImageUrl(), so.getOtherImageUrl())
+                .filter(u -> u != null && !u.isBlank()).distinct().toList());
         QuoteView mine = so == null ? null : quoteRepo.findBySellOrderId(so.getId()).stream()
                 .filter(q -> shopId.equals(q.getShopId())).findFirst().map(this::view).orElse(null);
         out.put("quotation", mine);
