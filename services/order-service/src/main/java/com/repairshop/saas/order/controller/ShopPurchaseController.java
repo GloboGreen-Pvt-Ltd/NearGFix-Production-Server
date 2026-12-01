@@ -92,7 +92,11 @@ public class ShopPurchaseController {
     public record AssignRequest(UUID technicianId) {}
     public record InspectionRequest(String imei, String serial, Boolean modelVerified, String condition,
                                     Map<String, Boolean> checks, List<String> photos, String notes,
-                                    Integer batteryHealth, List<String> accessories) {}
+                                    Integer batteryHealth, List<String> accessories,
+                                    // Verified device condition (same shape as the customer's sell answers);
+                                    // stored in inspection_json beside, never over, the customer's answers.
+                                    List<Map<String, Object>> screeningAnswers, List<Map<String, Object>> conditions,
+                                    List<Map<String, Object>> functionalIssues) {}
     public record ReviseRequest(BigDecimal amount, String reason) {}
     public record PayoutRequest(String method, String account, String reference) {}
     public record ReasonRequest(String reason) {}
@@ -433,6 +437,9 @@ public class ShopPurchaseController {
         rec.put("accessories", accessories);
         rec.put("photos", photos);
         rec.put("notes", notes == null ? null : notes.substring(0, Math.min(notes.length(), 1000)));
+        rec.put("screeningAnswers", conditionRows(body.screeningAnswers(), "questionId", "question", "answer"));
+        rec.put("conditions", conditionRows(body.conditions(), "groupCode", "groupName", "optionId", "optionLabel"));
+        rec.put("functionalIssues", conditionRows(body.functionalIssues(), "issueId", "issueCode", "name"));
         String json;
         try { json = objectMapper.writeValueAsString(rec); } catch (Exception e) { throw new IllegalStateException("Could not save the inspection"); }
         jdbc.update("UPDATE sell_orders SET inspection_json = ?, inspected_at = now(), status = 'INSPECTED', updated_at = now() WHERE id = ?", json, id);
@@ -719,6 +726,22 @@ public class ShopPurchaseController {
         out.put("pickupPersonId", r.get("assigned_pickup_person_id"));
         out.put("createdAt", iso(first(r.get("accepted_at"), r.get("created_at"))));
         out.put("updatedAt", iso(r.get("updated_at")));
+        return out;
+    }
+
+    /** Device-condition rows from the app: only the known keys, as trimmed text (≤ 300 chars), at most 60 rows. */
+    private static List<Map<String, String>> conditionRows(List<Map<String, Object>> rows, String... keys) {
+        if (rows == null) return List.of();
+        List<Map<String, String>> out = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            if (r == null || out.size() >= 60) continue;
+            Map<String, String> m = new LinkedHashMap<>();
+            for (String k : keys) {
+                String v = r.get(k) == null ? null : trim(String.valueOf(r.get(k)));
+                if (v != null) m.put(k, v.substring(0, Math.min(v.length(), 300)));
+            }
+            if (!m.isEmpty()) out.add(m);
+        }
         return out;
     }
 
