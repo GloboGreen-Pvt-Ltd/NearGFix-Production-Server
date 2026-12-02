@@ -40,6 +40,16 @@ public class CustomerService {
     private static final String SHOP_MEMBER_SQL =
             "(EXISTS (SELECT 1 FROM tickets t WHERE t.shop_id = ? AND (t.customer_id = cu.id OR t.customer_phone = cu.mobile))"
             + " OR EXISTS (SELECT 1 FROM customers c WHERE c.shop_id = ? AND (c.platform_user_id = cu.id OR c.phone = cu.mobile)))";
+    // Production has no legacy `customers` link table: same shape and parameter count,
+    // tickets only (the CAST(? AS uuid) IS NULL slot consumes the second shopId, always false).
+    private static final String SHOP_MEMBER_SQL_TICKETS_ONLY =
+            "(EXISTS (SELECT 1 FROM tickets t WHERE t.shop_id = ? AND (t.customer_id = cu.id OR t.customer_phone = cu.mobile))"
+            + " OR CAST(? AS uuid) IS NULL)";
+
+    /** SHOP_MEMBER_SQL when the `customers` link table exists, else the tickets-only form. */
+    private String shopMemberSql() {
+        return hasTable("customers") ? SHOP_MEMBER_SQL : SHOP_MEMBER_SQL_TICKETS_ONLY;
+    }
     private static final String APP_USER_SQL =
             "EXISTS (SELECT 1 FROM auth_device_sessions s WHERE s.principal_id = cu.id"
             + " AND s.principal_type = 'CUSTOMER' AND s.app_type = 'CUSTOMER')";
@@ -62,7 +72,7 @@ public class CustomerService {
     /** Linked to this shop (ticket or shop link row). */
     boolean isShopCustomer(UUID shopId, PlatformCustomerUser u) {
         if (shopId == null || u == null) return false;
-        Boolean b = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM customer_users cu WHERE cu.id = ? AND " + SHOP_MEMBER_SQL + ")",
+        Boolean b = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM customer_users cu WHERE cu.id = ? AND " + shopMemberSql() + ")",
                 Boolean.class, u.getId(), shopId, shopId);
         return Boolean.TRUE.equals(b);
     }
@@ -191,10 +201,10 @@ public class CustomerService {
         String like = "%" + query.toLowerCase(java.util.Locale.ROOT).replace("%", "").replace("_", "\\_") + "%";
         String digits = query.replaceAll("\\D", "");
         List<UUID> ids = query.isEmpty()
-                ? jdbc.queryForList("SELECT cu.id FROM customer_users cu WHERE (cu.is_active IS NULL OR cu.is_active) AND " + SHOP_MEMBER_SQL
+                ? jdbc.queryForList("SELECT cu.id FROM customer_users cu WHERE (cu.is_active IS NULL OR cu.is_active) AND " + shopMemberSql()
                         + " ORDER BY cu.full_name NULLS LAST LIMIT " + MAX_LIST_SIZE, UUID.class, shopId, shopId)
                 : jdbc.queryForList("SELECT cu.id FROM customer_users cu WHERE (cu.is_active IS NULL OR cu.is_active)"
-                        + " AND (LOWER(COALESCE(cu.full_name, '')) LIKE ? OR (? <> '' AND cu.mobile LIKE ?)) AND " + SHOP_MEMBER_SQL
+                        + " AND (LOWER(COALESCE(cu.full_name, '')) LIKE ? OR (? <> '' AND cu.mobile LIKE ?)) AND " + shopMemberSql()
                         + " ORDER BY cu.full_name NULLS LAST LIMIT " + MAX_PLATFORM_RESULTS,
                         UUID.class, like, digits, "%" + digits + "%", shopId, shopId);
         List<CustomerResponse> out = new ArrayList<>(ids.size());
