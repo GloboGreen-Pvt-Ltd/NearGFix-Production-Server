@@ -139,6 +139,12 @@ public class ServiceStatusReportService {
         summary.put("reServiceVisits", total - originals);
         summary.put("activeServices", active);
         summary.put("deliveredInPeriod", deliveredInPeriod(shopId, f));
+        // Dashboard: bookings created in the period vs work done in the period (actual event times, India dates).
+        summary.put("pending", active);
+        summary.put("underRepair", counts.getOrDefault("IN_PROCESS", 0L));
+        summary.put("completedInPeriod", eventInPeriod(shopId, f, COMPLETED_EVENTS, " AND UPPER(COALESCE(t.status, '')) <> 'CANCELLED'", false));
+        summary.put("cancelledInPeriod", eventInPeriod(shopId, f, "'CANCELLED'", " AND UPPER(COALESCE(t.status, '')) = 'CANCELLED'", true));
+        summary.put("previousPending", f.from() == null ? 0L : previousPending(shopId, f));
 
         List<Map<String, Object>> cards = new ArrayList<>();
         counts.forEach((k, v) -> cards.add(Map.of("key", k, "count", v)));
@@ -149,6 +155,45 @@ public class ServiceStatusReportService {
         out.put("from", f.from());
         out.put("to", f.to());
         return out;
+    }
+
+    /** Repair finished (first of these steps in the current cycle) — the "completed" time of a service. */
+    private static final String COMPLETED_EVENTS = "'REPAIR_COMPLETED', 'READY', 'READY_FOR_DELIVERY'";
+
+    /** Current-cycle first time of one of {@code statuses} for each matching ticket, counted when it falls in the period. */
+    private long eventInPeriod(UUID shopId, Filter f, String statuses, String ticketCond, boolean fallbackUpdatedAt) {
+        List<Object> args = new ArrayList<>(List.of(shopId));
+        String at = "(SELECT MIN(e.created_at) FROM repair_bookings b JOIN repair_booking_events e ON e.booking_id = b.id"
+                + " WHERE b.ticket_id = t.id AND UPPER(e.status) IN (" + statuses + ")"
+                + " AND e.created_at >= COALESCE((SELECT MAX(m.created_at) FROM repair_booking_events m"
+                + " WHERE m.booking_id = b.id AND UPPER(m.status) = 'RE_SERVICE'), '-infinity'::timestamptz))";
+        StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM (SELECT t.id, "
+                + (fallbackUpdatedAt ? "COALESCE(" + at + ", t.updated_at)" : at)
+                + " AS at FROM tickets t WHERE t.shop_id = ?" + ticketCond);
+        where(sql, args, f, false);
+        sql.append(") x WHERE at IS NOT NULL");
+        if (f.from() != null) { sql.append(" AND at >= (?::date)::timestamp AT TIME ZONE 'Asia/Kolkata'"); args.add(f.from().toString()); }
+        if (f.to() != null) { sql.append(" AND at < ((?::date) + 1)::timestamp AT TIME ZONE 'Asia/Kolkata'"); args.add(f.to().toString()); }
+        Long n = jdbc.queryForObject(sql.toString(), Long.class, args.toArray());
+        return n == null ? 0 : n;
+    }
+
+    /** Base rows booked BEFORE the period start (same kind filter) — for "Previous Pending Jobs". */
+    private static StringBuilder beforePeriod(List<Object> args, Filter f) {
+        StringBuilder base = new StringBuilder(BASE_SQL);
+        where(base, args, f, false);
+        base.append(" AND t.created_at < (?::date)::timestamp AT TIME ZONE 'Asia/Kolkata'");
+        args.add(f.from().toString());
+        return base;
+    }
+
+    /** Unfinished services booked before the period (still open now) — shown apart from the period's Pending. */
+    private long previousPending(UUID shopId, Filter f) {
+        List<Object> args = new ArrayList<>(List.of(shopId));
+        StringBuilder base = beforePeriod(args, f);
+        Long n = jdbc.queryForObject("SELECT COUNT(*) FROM (SELECT " + BUCKET_SQL + " AS bucket FROM (" + base + ") x) y"
+                + " WHERE bucket NOT IN ('DELIVERED','RETURNED','CANCELLED')", Long.class, args.toArray());
+        return n == null ? 0 : n;
     }
 
     /** Services handed over in the period (actual hand-over time: doorstep delivery, else the shop's DELIVERED step). */
@@ -174,12 +219,15 @@ public class ServiceStatusReportService {
     @Transactional(readOnly = true)
     public Page<TicketResponse> list(UUID shopId, String bucket, Filter f, String q, int page, int size) {
         String b = bucket == null ? "" : bucket.trim().toUpperCase(Locale.ROOT);
-        boolean active = "ACTIVE".equals(b);
+        boolean previous = "PREVIOUS_PENDING".equals(b);
+        if (previous && f.from() == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Previous pending needs a start date.");
+        boolean active = "ACTIVE".equals(b) || previous;
         if (!active && !"ALL".equals(b) && !BUCKETS.contains(b)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown status card: " + bucket);
         int p = Math.max(0, page), sz = Math.min(Math.max(1, size), 100);
         List<Object> args = new ArrayList<>(List.of(shopId));
-        StringBuilder base = new StringBuilder(BASE_SQL);
-        where(base, args, f, true);
+        StringBuilder base;
+        if (previous) base = beforePeriod(args, f);
+        else { base = new StringBuilder(BASE_SQL); where(base, args, f, true); }
         String query = q == null ? "" : q.trim();
         if (!query.isEmpty()) {
             // Tracking id prefix finds the whole chain: GTS-231 → GTS-231, -R01, -R02.

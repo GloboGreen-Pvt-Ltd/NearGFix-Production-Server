@@ -407,4 +407,66 @@ class ReServicePostgresIT {
         assertEquals(2L, ((Number) sum.get("reServiceVisits")).longValue());
         assertEquals(0L, ((Number) sum.get("activeServices")).longValue());
     }
+
+    // ── Booking Dashboard: bookings created in the period vs work done in the period ──
+    private static final java.time.ZoneId IST = java.time.ZoneId.of("Asia/Kolkata");
+
+    /** A service booked at {@code created}; returns its booking id (for step events). */
+    private UUID booked(String suffix, String status, java.time.Instant created, String type) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO tickets (id, shop_id, customer_id, tracking_id, status, service_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                id, shop, customer, prefix + "-" + suffix, status, type, java.sql.Timestamp.from(created), java.sql.Timestamp.from(created));
+        UUID b = UUID.randomUUID();
+        jdbc.update("INSERT INTO repair_bookings (id, booking_number, customer_user_id, ticket_id) VALUES (?, ?, ?, ?)", b, prefix + "-" + suffix, customerUser, id);
+        return b;
+    }
+
+    private void step(UUID booking, String status, java.time.Instant at) {
+        jdbc.update("INSERT INTO repair_booking_events (booking_id, status, created_at) VALUES (?, ?, ?)", booking, status, java.sql.Timestamp.from(at));
+    }
+
+    @Test
+    void dashboardCountsTodayOnlyAndKeepsOldPendingSeparate() {
+        java.time.LocalDate today = java.time.LocalDate.now(IST);
+        java.time.Instant midnight = today.atStartOfDay(IST).toInstant();
+        java.time.Instant todayEarly = midnight.plusSeconds(60);           // 00:01 IST today
+        java.time.Instant yesterdayLate = midnight.minusSeconds(5 * 60);   // 23:55 IST yesterday
+        java.time.Instant tenDaysAgo = midnight.minus(java.time.Duration.ofDays(10));
+
+        booked("OLD", "IN_REPAIR", tenDaysAgo, null);                       // old, still in repair → previous pending only
+        UUID oldDone = booked("OLDDONE", "READY", tenDaysAgo, null);        // old booking, repair completed today
+        step(oldDone, "REPAIR_COMPLETED", todayEarly);
+        UUID lateDone = booked("LATEDONE", "READY", tenDaysAgo, null);      // completed 23:55 yesterday → not today
+        step(lateDone, "REPAIR_COMPLETED", yesterdayLate);
+        booked("NEW", "CREATED", todayEarly, null);                         // today's booking, pending
+        UUID cancelled = booked("CAN", "CANCELLED", todayEarly, null);      // booked + cancelled today
+        step(cancelled, "CANCELLED", todayEarly.plusSeconds(60));
+        booked("LATE", "CREATED", yesterdayLate, null);                     // booked 23:55 yesterday → not today
+        booked("WR", "IN_REPAIR", todayEarly, "WARRANTY");                  // warranty re-service today, under repair
+
+        var f = ServiceStatusReportService.filter("ALL", today.toString(), today.toString());
+        Map<?, ?> sum = (Map<?, ?>) report.summary(shop, f).get("summary");
+        assertEquals(3L, ((Number) sum.get("uniqueBookings")).longValue(), "today's bookings only: NEW, CAN, WR");
+        assertEquals(2L, ((Number) sum.get("pending")).longValue(), "today's unfinished: NEW, WR");
+        assertEquals(1L, ((Number) sum.get("underRepair")).longValue(), "WR");
+        assertEquals(1L, ((Number) sum.get("completedInPeriod")).longValue(), "OLDDONE completed today; LATEDONE was yesterday");
+        assertEquals(1L, ((Number) sum.get("cancelledInPeriod")).longValue());
+        assertEquals(4L, ((Number) sum.get("previousPending")).longValue(), "OLD, OLDDONE, LATEDONE, LATE booked before today, still open");
+        assertEquals(4L, report.list(shop, "PREVIOUS_PENDING", f, null, 0, 50).getTotalElements(), "card = its list");
+        assertEquals(2L, report.list(shop, "ACTIVE", f, null, 0, 50).getTotalElements(), "Pending card = its list");
+
+        var yesterday = ServiceStatusReportService.filter("ALL", today.minusDays(1).toString(), today.minusDays(1).toString());
+        Map<?, ?> y = (Map<?, ?>) report.summary(shop, yesterday).get("summary");
+        assertEquals(1L, ((Number) y.get("uniqueBookings")).longValue(), "LATE (23:55 yesterday)");
+        assertEquals(1L, ((Number) y.get("completedInPeriod")).longValue(), "LATEDONE");
+
+        var warranty = ServiceStatusReportService.filter("WARRANTY", today.toString(), today.toString());
+        Map<?, ?> w = (Map<?, ?>) report.summary(shop, warranty).get("summary");
+        assertEquals(1L, ((Number) w.get("uniqueBookings")).longValue());
+        assertEquals(0L, ((Number) w.get("previousPending")).longValue());
+
+        var all = ServiceStatusReportService.filter("ALL", null, null);
+        assertEquals(0L, ((Number) ((Map<?, ?>) report.summary(shop, all).get("summary")).get("previousPending")).longValue(), "no start date → nothing earlier");
+        assertEquals(7L, ((Number) ((Map<?, ?>) report.summary(shop, all).get("summary")).get("uniqueBookings")).longValue());
+    }
 }
