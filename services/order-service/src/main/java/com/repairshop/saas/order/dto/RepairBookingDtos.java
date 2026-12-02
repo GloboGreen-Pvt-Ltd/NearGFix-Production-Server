@@ -39,6 +39,8 @@ public class RepairBookingDtos {
         private LocalDate pickupDate;
         private LocalTime pickupSlotStart;
         private LocalTime pickupSlotEnd;
+        /** Optional client key: a retried submit with the same key returns the booking already created. */
+        private String clientRequestId;
     }
 
     @Data @NoArgsConstructor @AllArgsConstructor @Builder

@@ -104,6 +104,11 @@ public final class ShopSchedule {
 
     /** Capacity / hours check for the slot [start, end) (start = the slot's own start); throws with the reason. */
     public static void validate(JdbcTemplate jdbc, UUID shopId, UUID orderId, LocalDate date, LocalTime start, LocalTime end) {
+        validate(jdbc, shopId, orderId, date, start, end, "sell_orders");
+    }
+
+    /** As above; {@code bookingsTable} (a constant: sell_orders | repair_bookings) holds the bookings that use up capacity. */
+    static void validate(JdbcTemplate jdbc, UUID shopId, UUID orderId, LocalDate date, LocalTime start, LocalTime end, String bookingsTable) {
         if (shopId == null) return;
         Map<String, Object> r = shopRow(jdbc, shopId);
         String closed = closedDay(str(r.get("working_days")), date);
@@ -124,9 +129,10 @@ public final class ShopSchedule {
         int capacity = cap instanceof Number n ? n.intValue() : 10;
         // Bookings whose (effective) start falls inside this slot.
         Integer taken = jdbc.queryForObject(
-                "SELECT count(*) FROM sell_orders WHERE shop_id = ? AND pickup_date = ? AND pickup_slot_start >= ? AND pickup_slot_start < ? "
+                "SELECT count(*) FROM " + bookingsTable + " WHERE shop_id = ? AND pickup_date = ? AND pickup_slot_start >= ? AND pickup_slot_start < ? "
                         + "AND id <> ? AND status NOT IN ('CANCELLED', 'COMPLETED')",
-                Integer.class, shopId, java.sql.Date.valueOf(date), java.sql.Time.valueOf(start), java.sql.Time.valueOf(end), orderId);
+                Integer.class, shopId, java.sql.Date.valueOf(date), java.sql.Time.valueOf(start), java.sql.Time.valueOf(end),
+                orderId != null ? orderId : NIL); // "id <> NULL" would match nothing
         if (taken != null && taken >= capacity) throw new IllegalArgumentException("That slot is full — pick another time");
     }
 
@@ -148,6 +154,128 @@ public final class ShopSchedule {
             out.add(m);
         }
         return out;
+    }
+
+    // ── Repair doorstep pickup ──────────────────────────────────────────────────
+    // Same hours / working days / per-slot capacity as above, counted against repair_bookings. Unlike a shop
+    // visit, a pickup slot that has already started is never offered: it must start at least PICKUP_LEAD_MIN
+    // minutes from now (Asia/Kolkata).
+
+    /** A pickup slot must start at least this many minutes from now. */
+    public static final int PICKUP_LEAD_MIN = 15;
+    /** How many days ahead a pickup may be booked. */
+    public static final int PICKUP_MAX_DAYS = 30;
+    private static final UUID NIL = new UUID(0L, 0L);
+
+    /** "Past" / "Too far ahead" for a pickup slot, else null. */
+    public static String pickupTimeReason(LocalDate date, LocalTime start, LocalDate today, LocalTime now) {
+        if (date.isBefore(today)) return "Past";
+        if (date.isAfter(today.plusDays(PICKUP_MAX_DAYS))) return "Too far ahead";
+        if (date.isEqual(today) && start.toSecondOfDay() / 60 < now.toSecondOfDay() / 60 + PICKUP_LEAD_MIN) return "Past";
+        return null;
+    }
+
+    private static boolean pickupOff(Map<String, Object> shop) {
+        return shop.isEmpty() || Boolean.FALSE.equals(shop.get("pickup_enabled"));
+    }
+
+    /** Throws (→ 400) unless the shop takes pickups and [start, end) on date is still bookable. */
+    public static void validatePickup(JdbcTemplate jdbc, UUID shopId, UUID bookingId, LocalDate date, LocalTime start, LocalTime end,
+                                      LocalDate today, LocalTime now) {
+        if (shopId == null) throw new IllegalArgumentException("Choose a shop for the pickup");
+        if (date == null || start == null || end == null) throw new IllegalArgumentException("Choose a pickup date and time slot");
+        if (pickupOff(shopRow(jdbc, shopId))) throw new IllegalArgumentException("This shop has paused doorstep pickup — choose another shop");
+        String t = pickupTimeReason(date, start, today, now);
+        if ("Past".equals(t)) throw new IllegalArgumentException("That pickup slot has already passed — pick a later time");
+        if (t != null) throw new IllegalArgumentException("Pick a pickup date within the next " + PICKUP_MAX_DAYS + " days");
+        validate(jdbc, shopId, bookingId, date, start, end, "repair_bookings");
+    }
+
+    /**
+     * Pickup availability for {@code days} days from {@code from}, in a fixed number of queries:
+     * {pickupEnabled, today, days: [{date, closed, reason, slots: [{start, end, available, reason}]}]}.
+     * Past, closed-day, paused-shop and full slots come back with available=false and a reason.
+     */
+    public static Map<String, Object> pickupAvailability(JdbcTemplate jdbc, UUID shopId, UUID bookingId, LocalDate from, int days,
+                                                         LocalDate today, LocalTime now) {
+        Map<String, Object> r = shopRow(jdbc, shopId);
+        boolean off = pickupOff(r);
+        LocalTime[] w = window(r);
+        List<LocalTime[]> base = hourSlots(w[0], w[1]);
+        LocalDate to = from.plusDays(Math.max(1, days) - 1L);
+        List<Map<String, Object>> caps = Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT to_regclass('public.shop_pickup_slots') IS NOT NULL", Boolean.class))
+                ? jdbc.queryForList("SELECT day_of_week, start_time, end_time, capacity FROM shop_pickup_slots WHERE shop_id = ?", shopId)
+                : List.of();
+        List<Map<String, Object>> booked = jdbc.queryForList(
+                "SELECT pickup_date, pickup_slot_start FROM repair_bookings WHERE shop_id = ? AND pickup_date BETWEEN ? AND ? "
+                        + "AND pickup_slot_start IS NOT NULL AND id <> ? AND status NOT IN ('CANCELLED', 'COMPLETED')",
+                shopId, java.sql.Date.valueOf(from), java.sql.Date.valueOf(to), bookingId != null ? bookingId : NIL);
+
+        List<Map<String, Object>> dayList = new ArrayList<>();
+        for (LocalDate d = from; !d.isAfter(to); d = d.plusDays(1)) {
+            String closed = closedDay(str(r.get("working_days")), d);
+            List<Map<String, Object>> slotList = new ArrayList<>();
+            for (LocalTime[] sl : base) {
+                String reason = off ? "Pickup paused" : closed != null ? "Closed" : pickupTimeReason(d, sl[0], today, now);
+                if (reason == null) {
+                    Integer cap = capacityFor(caps, d, sl[0]);
+                    if (cap != null && countIn(booked, d, sl[0], sl[1]) >= cap) reason = "Full";
+                }
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("start", sl[0].toString());
+                m.put("end", sl[1].toString());
+                m.put("available", reason == null);
+                m.put("reason", reason);
+                slotList.add(m);
+            }
+            Map<String, Object> day = new LinkedHashMap<>();
+            day.put("date", d.toString());
+            day.put("closed", closed != null);
+            day.put("reason", closed);
+            day.put("slots", slotList);
+            dayList.add(day);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("pickupEnabled", !off);
+        out.put("today", today.toString());
+        out.put("leadMinutes", PICKUP_LEAD_MIN);
+        out.put("days", dayList);
+        return out;
+    }
+
+    /** The slot row covering start on date (a day-specific row wins over an every-day one), or null = no limit. */
+    private static Integer capacityFor(List<Map<String, Object>> caps, LocalDate date, LocalTime start) {
+        int iso = date.getDayOfWeek().getValue();          // 1 = Monday … 7 = Sunday
+        Integer any = null;
+        for (Map<String, Object> c : caps) {
+            LocalTime a = toTime(c.get("start_time"));
+            LocalTime b = toTime(c.get("end_time"));
+            if (a == null || b == null || a.isAfter(start) || !b.isAfter(start)) continue;
+            Object dw = c.get("day_of_week");
+            int cap = c.get("capacity") instanceof Number n ? n.intValue() : 10;
+            if (dw == null) { if (any == null) any = cap; continue; }
+            int v = ((Number) dw).intValue();
+            if (v == iso % 7 || v == iso) return cap;     // Sunday may be stored as 0 or 7
+        }
+        return any;
+    }
+
+    private static int countIn(List<Map<String, Object>> booked, LocalDate date, LocalTime start, LocalTime end) {
+        int n = 0;
+        for (Map<String, Object> b : booked) {
+            Object pd = b.get("pickup_date");
+            LocalDate d = pd instanceof java.sql.Date sd ? sd.toLocalDate() : pd instanceof LocalDate ld ? ld : null;
+            LocalTime t = toTime(b.get("pickup_slot_start"));
+            if (date.equals(d) && t != null && !t.isBefore(start) && t.isBefore(end)) n++;
+        }
+        return n;
+    }
+
+    private static LocalTime toTime(Object o) {
+        if (o instanceof java.sql.Time t) return t.toLocalTime();
+        if (o instanceof LocalTime t) return t;
+        return o == null ? null : parse(String.valueOf(o));
     }
 
     private static String str(Object o) { return o == null ? null : String.valueOf(o); }
