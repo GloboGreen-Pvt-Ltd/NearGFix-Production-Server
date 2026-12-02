@@ -455,10 +455,29 @@ public class FixedPriceOrderService {
             m.put("productImeiRequired", products.findById(o.getProductId()).map(p -> p.getImei() != null && !p.getImei().isBlank()).orElse(false));
         }
         m.put("photos", o.getPhotosJson());
-        m.put("events", events.findByOrderIdOrderByCreatedAtAsc(o.getId()).stream()
+        var evs = events.findByOrderIdOrderByCreatedAtAsc(o.getId());
+        m.put("events", evs.stream()
                 .map(e -> Map.of("status", e.getStatus(), "at", e.getCreatedAt(), "role", String.valueOf(e.getActorRole()),
                         "note", e.getNote() == null ? "" : e.getNote())).toList());
+        // Who completed the sale: the actor of the last DELIVERED (home delivery) / COMPLETED (shop handover) step.
+        evs.stream().filter(e -> "DELIVERED".equals(e.getStatus()) || "COMPLETED".equals(e.getStatus()))
+                .reduce((a, b) -> b).ifPresent(e -> {
+                    Map<String, Object> by = new LinkedHashMap<>();
+                    by.put("role", e.getActorRole());
+                    by.put("name", e.getActorUserId() == null ? null : userName(e.getActorUserId()));
+                    m.put("deliveredBy", by);
+                });
         return m;
+    }
+
+    /** Display name of a shop owner / employee (users.name); null when unknown. */
+    private String userName(UUID userId) {
+        try {
+            List<String> rows = jdbc.queryForList("SELECT name FROM users WHERE id = ?", String.class, userId);
+            return rows.isEmpty() || rows.get(0) == null || rows.get(0).isBlank() ? null : rows.get(0).trim();
+        } catch (RuntimeException e) {
+            return null; // name is cosmetic — never fail the order view
+        }
     }
 
     private MarketplaceOrder load(UUID id) { return orders.findById(id).filter(o -> o.getProductId() != null).orElseThrow(() -> notFound("Order not found")); }
