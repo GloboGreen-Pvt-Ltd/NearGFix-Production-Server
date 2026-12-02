@@ -78,4 +78,11 @@ public class CustomerResponse {
 
     @Schema(description = "Platform customer_users.id when this row comes from or is linked to a platform customer; null otherwise")
     private UUID platformUserId;
+
+    /**
+     * True only when this person has completed a Customer App login at least once
+     * (auth_device_sessions, principal + app type CUSTOMER). Decided on the server —
+     * a customer_users row, an OTP, a push token or a Partner / Employee login never counts.
+     */
+    private Boolean appUser;
 }
