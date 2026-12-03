@@ -47,4 +47,19 @@ class ShopScheduleTest {
         assertNotNull(ShopSchedule.closedDay("MON_SAT", LocalDate.of(2026, 12, 6))); // Sunday
         assertNull(ShopSchedule.closedDay("MON_SUN", LocalDate.of(2026, 12, 6)));
     }
+
+    @Test
+    void pickupSlotsNeverStartedOrPast() {
+        // 4:10 PM: 4–5 PM has started (hidden), 4:15 is inside the 15-minute lead, 4:30 is fine.
+        assertEquals("Past", ShopSchedule.pickupTimeReason(TODAY, LocalTime.of(16, 0), TODAY, T));
+        assertEquals("Past", ShopSchedule.pickupTimeReason(TODAY, LocalTime.of(16, 15), TODAY, T));
+        assertNull(ShopSchedule.pickupTimeReason(TODAY, LocalTime.of(16, 30), TODAY, T));
+        assertNull(ShopSchedule.pickupTimeReason(TODAY, LocalTime.of(17, 0), TODAY, T));
+        // 8:39 PM: every slot of a 10 AM – 6 PM day is gone; tomorrow's 10 AM is open.
+        assertEquals("Past", ShopSchedule.pickupTimeReason(TODAY, LocalTime.of(17, 0), TODAY, LocalTime.of(20, 39)));
+        assertNull(ShopSchedule.pickupTimeReason(TODAY.plusDays(1), LocalTime.of(10, 0), TODAY, LocalTime.of(20, 39)));
+        assertEquals("Past", ShopSchedule.pickupTimeReason(TODAY.minusDays(1), LocalTime.of(10, 0), TODAY, T));
+        assertEquals("Too far ahead",
+                ShopSchedule.pickupTimeReason(TODAY.plusDays(ShopSchedule.PICKUP_MAX_DAYS + 1), LocalTime.of(10, 0), TODAY, T));
+    }
 }

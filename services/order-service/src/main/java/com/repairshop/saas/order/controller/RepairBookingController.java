@@ -18,6 +18,7 @@ import com.repairshop.saas.order.repository.CustomerOrderRepository;
 import com.repairshop.saas.order.repository.RepairBookingEventRepository;
 import com.repairshop.saas.order.repository.RepairBookingRepository;
 import com.repairshop.saas.order.repository.RepairBookingServiceRepository;
+import com.repairshop.saas.order.support.ShopSchedule;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -57,14 +58,84 @@ public class RepairBookingController {
     private final PartnerNotifications partnerNotifications;
     private final PushService pushService;
 
+    // Pickup slots are judged in shop time.
+    private static final java.time.ZoneId IST = java.time.ZoneId.of("Asia/Kolkata");
+    // clientRequestId → {bookingId (null while in flight), createdAtMs}: a retried submit returns the
+    // booking already created instead of a duplicate. In-memory; entries expire after SUBMIT_KEY_TTL_MS.
+    private static final java.util.concurrent.ConcurrentHashMap<String, Object[]> RECENT_SUBMITS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long SUBMIT_KEY_TTL_MS = 10 * 60_000L;
+
+    /**
+     * Customer App pickup slots for a shop: {pickupEnabled, today, leadMinutes, days: [{date, closed, reason,
+     * slots: [{start, end, available, reason}]}]} for {@code days} days from {@code from} (default today, IST).
+     * {@code bookingId} (reschedule) leaves that booking out of the capacity count.
+     */
+    @GetMapping("/pickup-availability")
+    public ResponseEntity<Map<String, Object>> pickupAvailability(HttpServletRequest req,
+                                                                  @RequestParam UUID shopId,
+                                                                  @RequestParam(value = "from", required = false) String from,
+                                                                  @RequestParam(value = "days", defaultValue = "7") int days,
+                                                                  @RequestParam(value = "bookingId", required = false) UUID bookingId) {
+        customerCallerId(req);
+        java.time.LocalDate today = java.time.LocalDate.now(IST);
+        java.time.LocalDate start = today;
+        if (from != null && !from.isBlank()) {
+            try { start = java.time.LocalDate.parse(from.trim()); } catch (java.time.format.DateTimeParseException e) {
+                throw new IllegalArgumentException("from must be YYYY-MM-DD");
+            }
+            if (start.isBefore(today)) start = today;
+        }
+        return ResponseEntity.ok(ShopSchedule.pickupAvailability(jdbc, shopId, bookingId, start, Math.max(1, Math.min(days, 14)),
+                today, java.time.LocalTime.now(IST)));
+    }
+
+    /** Serialises bookings of one shop slot (capacity check + insert) until the transaction ends. */
+    private void lockPickupSlot(UUID shopId, java.time.LocalDate date, java.time.LocalTime start) {
+        if (shopId == null || date == null || start == null) return;
+        jdbc.query("SELECT pg_advisory_xact_lock(hashtext(?))", rs -> { }, "pickup:" + shopId + ":" + date + ":" + start);
+    }
+
     @PostMapping
     @Transactional
     public ResponseEntity<RepairBookingResponse> create(HttpServletRequest req, @RequestBody RepairBookingRequest body) {
         UUID userId = customerCallerId(req);
+        String key = body.getClientRequestId() == null || body.getClientRequestId().isBlank()
+                ? null : userId + ":" + body.getClientRequestId().trim();
+        if (key != null) {
+            long nowMs = System.currentTimeMillis();
+            RECENT_SUBMITS.entrySet().removeIf(e -> nowMs - (Long) e.getValue()[1] > SUBMIT_KEY_TTL_MS);
+            Object[] prev = RECENT_SUBMITS.putIfAbsent(key, new Object[] {null, nowMs});
+            if (prev != null) {
+                RepairBooking done = prev[0] instanceof UUID id ? bookingRepo.findById(id).orElse(null) : null;
+                if (done != null) return ResponseEntity.ok(toResponseWithChildren(done));
+                if (prev[0] == null) throw new com.repairshop.saas.order.exception.ConflictException(
+                        "This booking is already being submitted. Please wait.");
+                RECENT_SUBMITS.put(key, new Object[] {null, nowMs}); // recorded booking never committed — try again
+            }
+        }
+        try {
+            ResponseEntity<RepairBookingResponse> res = createBooking(userId, body);
+            if (key != null && res.getBody() != null) RECENT_SUBMITS.put(key, new Object[] {res.getBody().getId(), System.currentTimeMillis()});
+            return res;
+        } catch (RuntimeException e) {
+            if (key != null) RECENT_SUBMITS.remove(key);
+            throw e;
+        }
+    }
+
+    private ResponseEntity<RepairBookingResponse> createBooking(UUID userId, RepairBookingRequest body) {
         String bookingNumber = uniqueBookingNumber();
         final String requestedServiceMode = body.getServiceMode() != null ? body.getServiceMode() : "PICKUP";
         final boolean pickupMode = "PICKUP".equalsIgnoreCase(requestedServiceMode);
         final String initialStatus = pickupMode ? "PICKUP_REQUESTED" : "ORDER_PLACED";
+        // An explicit doorstep-pickup booking must carry a slot that is still bookable (not past, shop
+        // taking pickups, open that day, inside its hours, not full). Requests that omit serviceMode keep
+        // the old behaviour.
+        if ("PICKUP".equalsIgnoreCase(body.getServiceMode())) {
+            lockPickupSlot(body.getShopId(), body.getPickupDate(), body.getPickupSlotStart());
+            ShopSchedule.validatePickup(jdbc, body.getShopId(), null, body.getPickupDate(), body.getPickupSlotStart(),
+                    body.getPickupSlotEnd(), java.time.LocalDate.now(IST), java.time.LocalTime.now(IST));
+        }
         BigDecimal estimateAmount = body.getServices() == null ? null :
                 body.getServices().stream()
                         .map(ServiceRow::getEstimatedPrice)
@@ -506,6 +577,15 @@ public class RepairBookingController {
         UUID userId = customerCallerId(req);
         RepairBooking b = bookingRepo.findById(id).orElseThrow(() -> new ResourceNotFoundException("Booking not found"));
         assertCustomerOwnsBooking(b, userId);
+        // Same slot rules as a new pickup booking; this booking itself doesn't count against capacity.
+        if ("PICKUP".equalsIgnoreCase(b.getServiceMode())) {
+            java.time.LocalDate d = body.getPickupDate() != null ? body.getPickupDate() : b.getPickupDate();
+            java.time.LocalTime s = body.getPickupSlotStart() != null ? body.getPickupSlotStart() : b.getPickupSlotStart();
+            java.time.LocalTime e = body.getPickupSlotEnd() != null ? body.getPickupSlotEnd() : b.getPickupSlotEnd();
+            lockPickupSlot(b.getShopId(), d, s);
+            ShopSchedule.validatePickup(jdbc, b.getShopId(), b.getId(), d, s, e,
+                    java.time.LocalDate.now(IST), java.time.LocalTime.now(IST));
+        }
         if (body.getPickupDate() != null) b.setPickupDate(body.getPickupDate());
         if (body.getPickupSlotStart() != null) b.setPickupSlotStart(body.getPickupSlotStart());
         if (body.getPickupSlotEnd() != null) b.setPickupSlotEnd(body.getPickupSlotEnd());
