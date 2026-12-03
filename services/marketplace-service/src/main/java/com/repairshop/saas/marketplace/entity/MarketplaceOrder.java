@@ -43,7 +43,7 @@ public class MarketplaceOrder {
     @Column(name = "quantity") private Integer quantity;
     @Column(name = "unit_price", precision = 12, scale = 2) private BigDecimal unitPrice;
     @Column(name = "fulfilment_type", length = 20) private String fulfilmentType; // HOME_DELIVERY | VISIT_SHOP
-    @Column(name = "payment_method", length = 20) private String paymentMethod;   // COD | PAY_AT_SHOP
+    @Column(name = "payment_method", length = 20) private String paymentMethod;   // home delivery: COD | UPI | CARD (paid on delivery); visit shop: PAY_AT_SHOP
     @Column(name = "payment_status", length = 20) private String paymentStatus;   // PENDING | PAID
     @Column(name = "payment_ref", length = 120) private String paymentRef;
     @Column(name = "delivery_address", columnDefinition = "TEXT") private String deliveryAddress;
