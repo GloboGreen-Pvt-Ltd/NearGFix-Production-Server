@@ -452,6 +452,10 @@ public class FixedPriceOrderService {
             m.put("shopName", shop.name());
             m.put("shopPhone", shop.phone());
             m.put("shopAddress", shopAddress(o.getShopId()));
+            // Pickup point for the employee's map / navigation (the shop's saved location; no guessing).
+            Map<String, Object> at = shopLocation(o.getShopId());
+            m.put("shopLatitude", at.get("latitude"));
+            m.put("shopLongitude", at.get("longitude"));
             m.put("productImeiRequired", products.findById(o.getProductId()).map(p -> p.getImei() != null && !p.getImei().isBlank()).orElse(false));
         }
         m.put("photos", o.getPhotosJson());
@@ -522,6 +526,16 @@ public class FixedPriceOrderService {
             return jdbc.queryForObject("SELECT address FROM shops WHERE id = ?", String.class, shopId);
         } catch (Exception e) { // H2 tests have no shops table; never fail the order view over it
             return null;
+        }
+    }
+
+    /** {latitude, longitude} of the shop (values null when not set); empty when it can't be read. */
+    private Map<String, Object> shopLocation(UUID shopId) {
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList("SELECT latitude, longitude FROM shops WHERE id = ?", shopId);
+            return rows.isEmpty() ? Map.of() : rows.get(0);
+        } catch (Exception e) { // H2 tests have no shops table; never fail the order view over it
+            return Map.of();
         }
     }
 
