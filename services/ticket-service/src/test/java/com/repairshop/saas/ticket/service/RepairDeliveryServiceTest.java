@@ -254,7 +254,7 @@ class RepairDeliveryServiceTest {
         assertThrows(ResponseStatusException.class, () -> act("collect", ok)); // not released
         service.release(shopId, ticketId);
         assertThrows(ResponseStatusException.class, () -> act("collect", Map.of("identifier", "111", "photos", List.of("https://a", "https://b"))));
-        assertThrows(ResponseStatusException.class, () -> act("collect", Map.of("identifier", "356789012345678", "photos", List.of("https://a"))));
+        assertThrows(ResponseStatusException.class, () -> act("collect", Map.of("identifier", "356789012345678", "photos", List.of())));
         act("collect", ok);
         assertEquals("COLLECTED", saved.getStatus());
     }
@@ -265,8 +265,8 @@ class RepairDeliveryServiceTest {
         service.schedule(shopId, ticketId, slot(emp.getId()));
         act("accept", null);
         service.release(shopId, ticketId);
-        assertThrows(ResponseStatusException.class, () -> act("collect", Map.of("photos", List.of("https://a"))));
-        act("collect", Map.of("photos", List.of("https://a", "https://b")));
+        assertThrows(ResponseStatusException.class, () -> act("collect", Map.of("photos", List.of())));
+        act("collect", Map.of("photos", List.of("https://a"))); // one proof photo is enough
         assertEquals("COLLECTED", saved.getStatus());
         assertNull(saved.getCollectedIdentifier());
     }

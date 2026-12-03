@@ -329,7 +329,9 @@ public class FixedPriceOrderService {
         throw new OtpRejectedException(HttpStatus.BAD_REQUEST, "Invalid customer OTP");
     }
 
-    private static void requireAmount(MarketplaceOrder o, Map<String, Object> body) {
+    static void requireAmount(MarketplaceOrder o, Map<String, Object> body) {
+        // Already paid: nothing is collected again at the handover.
+        if ("PAID".equalsIgnoreCase(o.getPaymentStatus())) return;
         Object amt = body.get("amountCollected");
         BigDecimal collected;
         try { collected = amt == null ? null : new BigDecimal(amt.toString()); }
