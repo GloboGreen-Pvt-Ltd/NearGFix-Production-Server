@@ -50,7 +50,7 @@ public class RepairDeliveryService {
     static final Duration OTP_TTL = Duration.ofHours(6);
     static final int OTP_MAX_SENDS = 3;
     static final int OTP_MAX_FAILED = 5;
-    static final int MIN_COLLECT_PHOTOS = 2;
+    static final int MIN_COLLECT_PHOTOS = 1; // one proof photo; more are optional
 
     private static final Set<String> RETURN_KEYS = Set.of("REPAIR_NOT_COMPLETED", "CUSTOMER_REJECTED", "RETURN_DELIVERY");
     private static final Set<String> QC_KEYS = Set.of("QUALITY_CHECK_COMPLETED", "QC_COMPLETED", "QC_PASSED");
@@ -255,7 +255,7 @@ public class RepairDeliveryService {
                     if (!identifierMatches(t, identifier)) throw conflict("IMEI / serial doesn't match this booking's device.");
                 }
                 List<String> photos = urls(b.get("photos"));
-                if (photos.size() < MIN_COLLECT_PHOTOS) throw conflict("Take at least " + MIN_COLLECT_PHOTOS + " photos of the device.");
+                if (photos.size() < MIN_COLLECT_PHOTOS) throw conflict("Take a photo of the device.");
                 d.setCollectedIdentifier(identifier);
                 d.setAccessoriesJson(write(strings(b.get("accessories"))));
                 d.setCollectPhotosJson(write(photos));

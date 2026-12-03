@@ -40,7 +40,7 @@ import java.util.*;
  * <p>The journey opens 1 hour before the scheduled pickup time. At the doorstep
  * (status OUT_FOR_PICKUP) the pickup person verifies the customer's pickup PIN
  * (pickup_otp, shown only on the customer's order page) → saves the inspection
- * (listing vs actual, checklist, at least 3 photos) → optionally suggests a
+ * (listing vs actual, checklist, at least 1 photo) → optionally suggests a
  * revised price (revision_status SHOP_PENDING). The shop owner decides in the
  * Partner App: keeps the quote (SHOP_CONFIRMED), approves / sets a revised price
  * (SHOP_APPROVED → the customer accepts APPROVED or declines REJECTED, in the
@@ -293,7 +293,7 @@ public class SellPickupController {
         return ResponseEntity.ok(row(reload(id)));
     }
 
-    /** Listing vs actual, the checklist and at least 3 photos — the owner reviews it before the price is settled. */
+    /** Listing vs actual, the checklist and at least 1 photo (more optional) — the owner reviews it before the price is settled. */
     @PostMapping("/{id}/inspection")
     @Transactional
     public ResponseEntity<Map<String, Object>> inspection(HttpServletRequest req, @PathVariable UUID id, @RequestBody InspectionRequest body) {
@@ -307,7 +307,7 @@ public class SellPickupController {
         Map<String, Object> rec = body == null ? null : body.inspection();
         if (rec == null || rec.isEmpty()) return refuse(HttpStatus.BAD_REQUEST, "INVALID", "Fill in the inspection.");
         long photos = rec.get("photos") instanceof List<?> l ? l.stream().filter(p -> p instanceof String u && u.startsWith("http")).count() : 0;
-        if (photos < 3) return refuse(HttpStatus.BAD_REQUEST, "INVALID", "Add at least 3 device photos.");
+        if (photos < 1) return refuse(HttpStatus.BAD_REQUEST, "INVALID", "Add at least 1 device photo.");
         if (photos > 8) return refuse(HttpStatus.BAD_REQUEST, "INVALID", "Add up to 8 photos.");
         String json;
         try { json = objectMapper.writeValueAsString(rec); } catch (Exception e) { return refuse(HttpStatus.BAD_REQUEST, "INVALID", "Invalid inspection."); }
