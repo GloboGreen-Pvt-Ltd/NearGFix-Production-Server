@@ -157,21 +157,19 @@ public final class ShopSchedule {
     }
 
     // ── Repair doorstep pickup ──────────────────────────────────────────────────
-    // Same hours / working days / per-slot capacity as above, counted against repair_bookings. Unlike a shop
-    // visit, a pickup slot that has already started is never offered: it must start at least PICKUP_LEAD_MIN
-    // minutes from now (Asia/Kolkata).
+    // Same hours / working days / per-slot capacity as above, counted against repair_bookings. A pickup slot
+    // expires at its END time (Asia/Kolkata): today's ongoing slot (e.g. 1–2 PM at 1:01 PM) stays bookable
+    // until 2:00 PM; only a slot whose end has passed is "Past".
 
-    /** A pickup slot must start at least this many minutes from now. */
-    public static final int PICKUP_LEAD_MIN = 15;
     /** How many days ahead a pickup may be booked. */
     public static final int PICKUP_MAX_DAYS = 30;
     private static final UUID NIL = new UUID(0L, 0L);
 
-    /** "Past" / "Too far ahead" for a pickup slot, else null. */
-    public static String pickupTimeReason(LocalDate date, LocalTime start, LocalDate today, LocalTime now) {
+    /** "Past" (the slot's end has passed) / "Too far ahead" for a pickup slot ending at {@code end}, else null. */
+    public static String pickupTimeReason(LocalDate date, LocalTime end, LocalDate today, LocalTime now) {
         if (date.isBefore(today)) return "Past";
         if (date.isAfter(today.plusDays(PICKUP_MAX_DAYS))) return "Too far ahead";
-        if (date.isEqual(today) && start.toSecondOfDay() / 60 < now.toSecondOfDay() / 60 + PICKUP_LEAD_MIN) return "Past";
+        if (date.isEqual(today) && !now.isBefore(end)) return "Past";
         return null;
     }
 
@@ -185,7 +183,7 @@ public final class ShopSchedule {
         if (shopId == null) throw new IllegalArgumentException("Choose a shop for the pickup");
         if (date == null || start == null || end == null) throw new IllegalArgumentException("Choose a pickup date and time slot");
         if (pickupOff(shopRow(jdbc, shopId))) throw new IllegalArgumentException("This shop has paused doorstep pickup — choose another shop");
-        String t = pickupTimeReason(date, start, today, now);
+        String t = pickupTimeReason(date, end, today, now);
         if ("Past".equals(t)) throw new IllegalArgumentException("That pickup slot has already passed — pick a later time");
         if (t != null) throw new IllegalArgumentException("Pick a pickup date within the next " + PICKUP_MAX_DAYS + " days");
         validate(jdbc, shopId, bookingId, date, start, end, "repair_bookings");
@@ -217,7 +215,7 @@ public final class ShopSchedule {
             String closed = closedDay(str(r.get("working_days")), d);
             List<Map<String, Object>> slotList = new ArrayList<>();
             for (LocalTime[] sl : base) {
-                String reason = off ? "Pickup paused" : closed != null ? "Closed" : pickupTimeReason(d, sl[0], today, now);
+                String reason = off ? "Pickup paused" : closed != null ? "Closed" : pickupTimeReason(d, sl[1], today, now);
                 if (reason == null) {
                     Integer cap = capacityFor(caps, d, sl[0]);
                     if (cap != null && countIn(booked, d, sl[0], sl[1]) >= cap) reason = "Full";
@@ -239,7 +237,7 @@ public final class ShopSchedule {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("pickupEnabled", !off);
         out.put("today", today.toString());
-        out.put("leadMinutes", PICKUP_LEAD_MIN);
+        out.put("leadMinutes", 0); // kept for the API contract: no lead — slots expire at their end time
         out.put("days", dayList);
         return out;
     }

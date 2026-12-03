@@ -66,7 +66,7 @@ public class RepairBookingController {
     private static final long SUBMIT_KEY_TTL_MS = 10 * 60_000L;
 
     /**
-     * Customer App pickup slots for a shop: {pickupEnabled, today, leadMinutes, days: [{date, closed, reason,
+     * Customer App pickup slots for a shop: {pickupEnabled, today, leadMinutes (0), days: [{date, closed, reason,
      * slots: [{start, end, available, reason}]}]} for {@code days} days from {@code from} (default today, IST).
      * {@code bookingId} (reschedule) leaves that booking out of the capacity count.
      */
