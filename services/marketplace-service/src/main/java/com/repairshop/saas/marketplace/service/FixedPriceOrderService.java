@@ -49,6 +49,21 @@ public class FixedPriceOrderService {
 
     // ---------- customer ----------
 
+    /** Pay-on-delivery methods the customer can choose for home delivery (all collected by the delivery person). */
+    static final java.util.Set<String> ON_DELIVERY = java.util.Set.of("COD", "UPI", "CARD");
+
+    /**
+     * The order's payment method, or null when it isn't allowed: home delivery = COD (cash) | UPI | CARD, all paid
+     * on delivery (default COD); visit shop = PAY_AT_SHOP. No online prepayment yet.
+     */
+    static String payMethod(String fulfilment, String requested) {
+        boolean home = HOME.equals(fulfilment);
+        String pay = Optional.ofNullable(requested).map(s -> s.trim().toUpperCase()).filter(s -> !s.isEmpty())
+                .orElse(home ? "COD" : "PAY_AT_SHOP");
+        if (home) return ON_DELIVERY.contains(pay) ? pay : null;
+        return VISIT.equals(fulfilment) && "PAY_AT_SHOP".equals(pay) ? pay : null;
+    }
+
     @Transactional
     public Map<String, Object> place(UUID customerUserId, Map<String, Object> body) {
         String key = str(body.get("idempotencyKey"));
@@ -63,9 +78,9 @@ public class FixedPriceOrderService {
         if (qty < 1 || qty > 10) throw bad("quantity must be 1-10");
         String fulfilment = Optional.ofNullable(str(body.get("fulfilmentType"))).orElse("").toUpperCase();
         if (!HOME.equals(fulfilment) && !VISIT.equals(fulfilment)) throw bad("fulfilmentType must be HOME_DELIVERY or VISIT_SHOP");
-        String pay = Optional.ofNullable(str(body.get("paymentMethod"))).orElse(HOME.equals(fulfilment) ? "COD" : "PAY_AT_SHOP").toUpperCase();
-        if (HOME.equals(fulfilment) && !"COD".equals(pay) || VISIT.equals(fulfilment) && !"PAY_AT_SHOP".equals(pay)) {
-            throw bad("Online payment is not enabled yet; use COD (home delivery) or PAY_AT_SHOP (visit shop)");
+        String pay = payMethod(fulfilment, str(body.get("paymentMethod")));
+        if (pay == null) {
+            throw bad("Online payment is not enabled yet; use COD, UPI or CARD on delivery (home delivery) or PAY_AT_SHOP (visit shop)");
         }
         String address = str(body.get("deliveryAddress"));
         if (HOME.equals(fulfilment) && address == null) throw bad("deliveryAddress required for home delivery");

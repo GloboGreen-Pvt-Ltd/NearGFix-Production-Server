@@ -122,10 +122,10 @@ class FixedPriceOrderFlowTest {
         Map<String, Object> bad = order(pid, "HOME_DELIVERY", "k0");
         bad.put("expectedUnitPrice", 1);
         call(post("/customer/buy-orders"), customer, bad, 409);
-        // online payment is not faked
-        Map<String, Object> upi = order(pid, "HOME_DELIVERY", "k0");
-        upi.put("paymentMethod", "UPI");
-        call(post("/customer/buy-orders"), customer, upi, 400);
+        // online (prepaid) payment is not faked; UPI / CARD / COD are paid on delivery (BuyOrderPayMethodTest)
+        Map<String, Object> online = order(pid, "HOME_DELIVERY", "k0");
+        online.put("paymentMethod", "ONLINE");
+        call(post("/customer/buy-orders"), customer, online, 400);
 
         JsonNode o = call(post("/customer/buy-orders"), customer, order(pid, "HOME_DELIVERY", "k1"), 200);
         String id = o.get("id").asText();
